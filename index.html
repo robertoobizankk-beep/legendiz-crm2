@@ -1616,4 +1616,36 @@ main.shell>.nav button kbd,.nav-footer kbd{font-family:inherit;border:1px solid 
 @media(max-width:850px){.cash-total-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){#app .toolbar>.right{margin-left:0}#aiRejectionBox .ai-rejection-period{display:grid;grid-template-columns:1fr 1fr}#aiRejectionBox .ai-rejection-period label{grid-column:span 2}#aiRejectionBox .ai-rejection-period select,#aiRejectionBox .ai-rejection-period input{width:100%;max-width:none;min-width:0}.cash-total-grid{grid-template-columns:1fr 1fr}}
 </style>
+<style id="legendiz-modal-viewport-fix">
+/* Keep every CRM dialog above the sticky header and fully inside the viewport. */
+#overlay.overlay{
+ position:fixed!important;
+ inset:0!important;
+ z-index:10000!important;
+ display:flex;
+ align-items:center!important;
+ justify-content:center!important;
+ box-sizing:border-box;
+ padding:20px 14px!important;
+ overflow-y:auto!important;
+ overscroll-behavior:contain;
+}
+#overlay.overlay.hidden{display:none!important}
+#overlay #modal.modal{
+ position:relative;
+ z-index:1;
+ box-sizing:border-box;
+ width:min(680px,100%);
+ max-height:calc(100vh - 40px);
+ max-height:calc(100dvh - 40px);
+ margin:auto;
+ overflow-y:auto;
+ overscroll-behavior:contain;
+ -webkit-overflow-scrolling:touch;
+}
+@media(max-width:600px){
+ #overlay.overlay{align-items:flex-start!important;padding: max(16px,env(safe-area-inset-top)) 10px 16px!important}
+ #overlay #modal.modal{max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);width:100%}
+}
+</style>
 </body></html>
