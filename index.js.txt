@@ -364,7 +364,6 @@ async function leadAction(sql, profile, input) {
     await save({ owner_id: targetId, in_construction: true, construction_stage: stage,
       construction_started_at: now, construction_transferred_at: now, construction_transferred_by: profile.id,
       construction_sales_stage: lead.stage || "Сделка",
-      deal_reached_at: lead.deal_reached_at || now,
       deal_owner_id: lead.deal_owner_id || profile.id });
     await logChange(sql, lead, profile.id, "Передача в строительную воронку",
       `Передан ${target.full_name || target.email || "руководителю"} на этап «${stage}»`);
@@ -970,7 +969,7 @@ async function cashAnalyticsOp(sql, profile) {
     (l.in_construction === true || (STAGE_ALIASES[l.stage] || l.stage) === "Сделка") && l.stage !== "Расторгнут");
   const amountOf = l => {
     if (typeof l.budget === "number" && Number.isFinite(l.budget)) return Math.max(0, l.budget);
-    const n = Number(String(l.budget ?? "").replace(/[^0-9,.-]/g, "").replace(",", "."));
+    const n = Number(String(l.budget ?? "").replace(/\D/g, ""));
     return Number.isFinite(n) ? Math.max(0, n) : 0;
   };
   const dealInfo = activeDeals.map(l => {
