@@ -31,6 +31,7 @@ let driverPromise;
 const COLLECTIONS = [
   "leads", "team", "profiles", "activities", "lead_stage_history",
   "lead_change_history", "cfg", "auth_users", "sessions", "auth_attempts", "plans", "contests",
+  "tests", "test_attempts",
   "avito_accounts", "avito_calls", "avito_call_events", "avito_view_state",
   "audit_log", "automation_runs", "push_subscriptions", "push_delivery"
 ];
