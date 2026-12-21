@@ -966,7 +966,8 @@ async function cashAnalyticsOp(sql, profile) {
     if (!prior || (at && at < prior.at)) firstDealEvent.set(row.lead_id, { at, by: row.created_by || "" });
   }
   const activeDeals = leads.filter(l => l.is_archived !== true && l.is_deleted !== true &&
-    (l.in_construction === true || (STAGE_ALIASES[l.stage] || l.stage) === "Сделка") && l.stage !== "Расторгнут");
+    ((l.in_construction === true && ((STAGE_ALIASES[l.construction_sales_stage] || l.construction_sales_stage) === "Сделка" || !!l.deal_reached_at || firstDealEvent.has(l.id))) ||
+      (STAGE_ALIASES[l.stage] || l.stage) === "Сделка") && l.stage !== "Расторгнут");
   const amountOf = l => {
     if (typeof l.budget === "number" && Number.isFinite(l.budget)) return Math.max(0, l.budget);
     const n = Number(String(l.budget ?? "").replace(/\D/g, ""));
