@@ -938,12 +938,13 @@ async function analyticsOp(sql, profile, input) {
   });
   const processingFor = roleIds => {
     const allowed = new Set(profiles.filter(p=>roleIds.includes(p.role)).map(p=>p.id));
-    const rows = leads.filter(l=>allowed.has(l.owner_id)).map(l=>{
+    const ownerOf = l => l.deal_owner_id || (l.in_construction ? l.construction_transferred_by : l.owner_id) || l.owner_id;
+    const rows = leads.filter(l=>allowed.has(ownerOf(l)) && dayOf(l.created_at)>=from && dayOf(l.created_at)<=to).map(l=>{
       const events=history.filter(h=>h.lead_id===l.id&&h.created_at&&Number.isFinite(Date.parse(h.created_at))).sort((a,b)=>Date.parse(a.created_at)-Date.parse(b.created_at));
       const firstCall=events.find(h=>(STAGE_ALIASES[h.stage_to]||h.stage_to)==="Звонок");
       const firstDeal=events.find(h=>(STAGE_ALIASES[h.stage_to]||h.stage_to)==="Сделка");
       const mins=(a,b)=>a&&b&&Date.parse(b)>Date.parse(a)?(Date.parse(b)-Date.parse(a))/60000:null;
-      return {lead_id:l.id,owner_id:l.owner_id,response:mins(l.created_at,firstCall?.created_at),to_deal:mins(l.created_at,firstDeal?.created_at)};
+      return {lead_id:l.id,owner_id:ownerOf(l),response:mins(l.created_at,firstCall?.created_at),to_deal:mins(l.created_at,firstDeal?.created_at)};
     });
     const avg=key=>{const a=rows.map(x=>x[key]).filter(Number.isFinite);return a.length?Math.round(a.reduce((s,v)=>s+v,0)/a.length):null};
     return {average_first_contact_minutes:avg("response"),average_to_deal_minutes:avg("to_deal"),contacted:rows.filter(x=>x.response!==null).length,
