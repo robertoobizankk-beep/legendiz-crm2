@@ -324,7 +324,7 @@ async function leadAction(sql, profile, input) {
       commissionMeta = { commission_amount: commission, commission_owner_id: profile.id, commission_recorded_at: now };
     }
     const dealMeta = to === "Сделка" && !lead.deal_reached_at
-      ? { deal_reached_at: now, deal_owner_id: profile.id }
+      ? { deal_reached_at: now, deal_owner_id: profile.role === "agent" ? profile.id : (lead.deal_owner_id || lead.owner_id || profile.id) }
       : {};
     await save({ stage: to, ...dealMeta, ...commissionMeta });
     await addRecord(sql, "lead_stage_history", { lead_id: id, lead_name: lead.name || "", stage_from: from, stage_to: to, created_by: profile.id, note: null });
