@@ -730,7 +730,7 @@ function openTestEditor(){
   if(!isAdmin())return;testDraftQuestions=[];
   const managers=testData.managers||[];
   $("modal").innerHTML='<h2>Создать тест</h2><label>Название теста *</label><input id="testTitle" maxlength="180" placeholder="Например, Работа с возражениями"><label>Описание и инструкция</label><textarea id="testDescription" rows="2" placeholder="Правила прохождения, цель теста…"></textarea><label>Срок выполнения</label><input id="testDue" type="date"><label>Назначить менеджерам</label><div class="tasklist" id="testAssignees">'+managers.map(p=>'<label class="task"><input type="checkbox" class="test-assignee" value="'+p.id+'" checked> '+esc(p.name)+'</label>').join("")+'</div><div class="divider"></div><h3>Вопросы</h3><div id="testDraftList" class="tasklist"></div><div class="panel"><label>Тип вопроса</label><select id="testQuestionType" onchange="toggleTestQuestionType()"><option value="single_choice">Один правильный вариант</option><option value="free_text">Развёрнутый ответ</option></select><label>Формулировка вопроса *</label><textarea id="testQuestionText" rows="2" placeholder="Введите вопрос"></textarea><div id="testChoiceFields"><label>Варианты ответа — каждый с новой строки</label><textarea id="testQuestionOptions" rows="4" placeholder="Вариант 1&#10;Вариант 2&#10;Вариант 3"></textarea><label>Правильный вариант — скопируйте точно один вариант</label><input id="testCorrectAnswer" placeholder="Правильный ответ"></div><div id="testFreeFields" class="hidden"><label>Эталонный ответ по смыслу</label><textarea id="testExpectedAnswer" rows="2"></textarea><label>Критерии оценки и ключевые смысловые пункты</label><textarea id="testRubric" rows="3" placeholder="Что обязательно должно быть раскрыто? За что можно дать часть баллов?"></textarea></div><label>Баллы за вопрос</label><input id="testQuestionPoints" type="number" min="1" max="100" value="1"><div class="actions"><button type="button" onclick="addTestQuestion()">＋ Добавить вопрос</button></div></div><div class="actions"><button class="primary" onclick="saveTestDraft(true)">Сохранить и назначить</button><button onclick="saveTestDraft(false)">Сохранить черновик</button><button onclick="closeModal()">Отмена</button></div>';
-  $("overlay").classList.remove("hidden");toggleTestQuestionType();
+  $("overlay").classList.add("test-modal-centered");$("overlay").classList.remove("hidden");toggleTestQuestionType();
 }
 function toggleTestQuestionType(){const free=$("testQuestionType")?.value==="free_text";$("testChoiceFields")?.classList.toggle("hidden",free);$("testFreeFields")?.classList.toggle("hidden",!free)}
 function addTestQuestion(){
@@ -757,7 +757,7 @@ async function startManagerTest(id){try{const result=await ydbCall({op:"tests",a
 function openTestTaking(attempt){
   const questions=attempt.questions||[];
   $("modal").innerHTML='<h2>'+esc(attempt.test_title)+'</h2><p class="muted">После нажатия «Завершить тестирование» ответы будут отправлены и заблокированы.</p>'+questions.map((q,i)=>'<div class="panel"><b>'+(i+1)+'. '+esc(q.text)+'</b>'+(q.type==="free_text"?'<textarea data-test-answer="'+q.id+'" rows="4" placeholder="Ваш ответ…"></textarea>':q.options.map(o=>'<label class="task"><input type="radio" name="testq_'+q.id+'" value="'+esc(o)+'"> '+esc(o)+'</label>').join(""))+'</div>').join("")+'<div class="actions"><button class="primary" onclick="submitManagerTest(\''+attempt.id+'\')">Завершить тестирование</button><button onclick="closeModal()">Закрыть</button></div>';
-  $("overlay").classList.remove("hidden");
+  $("overlay").classList.add("test-modal-centered");$("overlay").classList.remove("hidden");
 }
 async function submitManagerTest(attemptId){
   if(!confirm("Завершить тестирование? После отправки изменить ответы будет нельзя."))return;
@@ -771,7 +771,7 @@ function openTestAttempt(id){
   const a=(testData.attempts||[]).find(x=>x.id===id);if(!a)return;
   const answers=new Map((a.answers||[]).map(x=>[x.question_id,x]));
   $("modal").innerHTML='<h2>'+esc(a.test_title)+'</h2><p class="muted">'+esc(a.manager_name||"Менеджер")+' · '+esc(testStatusLabel(a.status))+'</p>'+a.questions.map((q,i)=>{const ans=answers.get(q.id)||{};return '<div class="panel"><b>'+(i+1)+'. '+esc(q.text)+'</b><p><b>Ответ:</b><br>'+esc(ans.answer||"—")+'</p>'+(q.correct_answer?'<p><b>Эталонный ответ:</b><br>'+esc(q.correct_answer)+'</p>':'')+(q.rubric?'<p><b>Критерии:</b><br>'+esc(q.rubric)+'</p>':'')+(ans.auto_status?'<p class="muted">Автопроверка: '+esc(ans.auto_status)+(ans.auto_reason||ans.review_hint?' · '+esc(ans.auto_reason||ans.review_hint):'')+'</p>':'')+'</div>'}).join("")+(isAdmin()&&a.status!=="in_progress"?'<label>Итоговая оценка (1–5)</label><select id="testReviewGrade"><option value="5">5 — отлично</option><option value="4">4 — хорошо</option><option value="3">3 — удовлетворительно</option><option value="2">2 — неудовлетворительно</option><option value="1">1 — плохо</option></select><label>Комментарий руководителя</label><textarea id="testReviewComment" rows="3"></textarea><div class="actions"><button class="primary" onclick="submitTestReview(\''+a.id+'\')">Сохранить / скорректировать оценку</button></div>':'<p><b>Итоговая оценка:</b> '+(a.grade===null||a.grade===undefined?"Ожидает оценки":a.grade+"/5")+(a.percent===null||a.percent===undefined?"":" · "+a.percent+"%")+'</p>')+'<div class="actions"><button onclick="closeModal()">Закрыть</button></div>';
-  $("overlay").classList.remove("hidden");
+  $("overlay").classList.add("test-modal-centered");$("overlay").classList.remove("hidden");
   if($("testReviewGrade")&&a.grade!==null&&a.grade!==undefined)$("testReviewGrade").value=String(a.grade);
 }
 async function submitTestReview(id){try{await ydbCall({op:"tests",action:"review",attempt_id:id,grade:Number($("testReviewGrade").value),review_comment:$("testReviewComment").value});closeModal();await loadTests();alert("Оценка сохранена.");}catch(e){alert(e.message||e)}}
@@ -779,14 +779,14 @@ async function submitTestReview(id){try{await ydbCall({op:"tests",action:"review
 function openTestPublish(id){
   if(!isAdmin())return;const t=(testData.tests||[]).find(x=>x.id===id);if(!t)return;
   $("modal").innerHTML='<h2>Назначить тест: '+esc(t.title)+'</h2><label>Срок выполнения</label><input id="publishTestDue" type="date" value="'+esc(t.due_at||"")+'"><label>Кому назначить</label><div class="tasklist">'+(testData.managers||[]).map(p=>'<label class="task"><input type="checkbox" class="publish-test-assignee" value="'+p.id+'" '+((t.assigned_to||[]).includes(p.id)?"checked":"")+'>'+esc(p.name)+'</label>').join("")+'</div><div class="actions"><button class="primary" onclick="publishExistingTest(\''+id+'\')">Опубликовать</button><button onclick="closeModal()">Отмена</button></div>';
-  $("overlay").classList.remove("hidden");
+  $("overlay").classList.add("test-modal-centered");$("overlay").classList.remove("hidden");
 }
 async function publishExistingTest(id){
   const assigned_to=[...document.querySelectorAll(".publish-test-assignee:checked")].map(x=>x.value);
   try{await ydbCall({op:"tests",action:"publish",id,assigned_to,due_at:$("publishTestDue").value});closeModal();await loadTests();alert("Тест опубликован и назначен.");}
   catch(e){alert(e.message||e)}
 }
-function openTestPreview(id){const t=(testData.tests||[]).find(x=>x.id===id);if(!t)return;$("modal").innerHTML='<h2>'+esc(t.title)+'</h2><p>'+esc(t.description||"")+'</p>'+t.questions.map((q,i)=>'<div class="panel"><b>'+(i+1)+'. '+esc(q.text)+'</b><p class="muted">'+(q.type==="free_text"?"Развёрнутый ответ":"Варианты: "+q.options.map(esc).join(" · "))+'</p><p><b>Правильный ответ:</b> '+esc(q.correct_answer||"Проверяется по критериям")+'</p><p class="muted">'+esc(q.rubric||"")+'</p></div>').join("")+'<div class="actions"><button onclick="closeModal()">Закрыть</button></div>';$("overlay").classList.remove("hidden")}
+function openTestPreview(id){const t=(testData.tests||[]).find(x=>x.id===id);if(!t)return;$("modal").innerHTML='<h2>'+esc(t.title)+'</h2><p>'+esc(t.description||"")+'</p>'+t.questions.map((q,i)=>'<div class="panel"><b>'+(i+1)+'. '+esc(q.text)+'</b><p class="muted">'+(q.type==="free_text"?"Развёрнутый ответ":"Варианты: "+q.options.map(esc).join(" · "))+'</p><p><b>Правильный ответ:</b> '+esc(q.correct_answer||"Проверяется по критериям")+'</p><p class="muted">'+esc(q.rubric||"")+'</p></div>').join("")+'<div class="actions"><button onclick="closeModal()">Закрыть</button></div>';$("overlay").classList.add("test-modal-centered");$("overlay").classList.remove("hidden")}
 
 function renderConstructionPipeline(){const board=$('constructionBoard');if(!board||!isAdmin())return;const q=($('constructionSearch')?.value||'').trim().toLowerCase();const items=leads.filter(l=>(l.in_construction===true||l.commercial_handoff?.status==='transferred')&&(!q||[l.name,l.phone,l.direction,l.address,l.site_address,l.object_type].some(v=>String(v||'').toLowerCase().includes(q))));$('constructionSummary').textContent=`${items.length} объектов в работе`;board.innerHTML=BOSS_STAGES.map(stage=>{const rows=items.filter(l=>canonicalConstructionStage(l.construction_stage||'Фундамент')===stage);return `<div class="pipeline-col"><div class="pipeline-head"><span>${esc(stage)}</span><span class="pipeline-count">${rows.length}</span></div>${rows.map(l=>{const owner=profiles.find(p=>p.id===l.owner_id),creator=profiles.find(p=>p.id===l.construction_transferred_by||p.id===l.created_by);const objectType=l.object_type||l.property_type||l.building_type||l.direction||'Тип объекта не указан',area=l.area||l.object_area||l.total_area||'',address=l.address||l.site_address||l.land_address||'';return `<div class="pipeline-card"><div class="origin-row"><span class="origin-badge manager">${esc(String(objectType).toUpperCase())}</span></div><b>${esc(l.name||'Без названия')}</b><div class="subtle">${esc(formatPhone(l.phone)||'Телефон не указан')}</div><div class="subtle">Ответственный: ${esc(owner?.full_name||'—')}</div>${address?`<div class="subtle">Адрес / участок: ${esc(address)}</div>`:''}${area?`<div class="subtle">Площадь: ${esc(area)} м²</div>`:''}<div class="subtle">Бюджет: ${esc(money(l.budget))}</div><div class="subtle">Передал: ${esc(creator?.full_name||'—')}</div><label class="construction-stage-label">Этап строительства</label><select onchange="moveConstructionStage('${l.id}',this.value)">${BOSS_STAGES.map(s=>`<option value="${esc(s)}" ${s===stage?'selected':''}>${esc(s)}</option>`).join('')}</select><div class="pipeline-card-actions"><button onclick="openLead('${l.id}')">Карточка</button></div></div>`}).join('')||'<div class="subtle">Нет объектов</div>'}</div>`}).join('')}
 async function moveConstructionStage(id,stage){try{await leadAction(id,'construction_move',{stage});await refreshAll()}catch(e){alert(e.message||e);renderConstructionPipeline()}}
@@ -925,7 +925,7 @@ async function exportReport(){
   }catch(e){console.error(e);alert('Не удалось сформировать отчёт: '+(e.message||e))}
   finally{btn.disabled=false;btn.textContent=oldText}
 }
-function closeModal(){$('overlay').classList.add('hidden')}
+function closeModal(){$('overlay').classList.add('hidden');$('overlay').classList.remove('test-modal-centered')}
 // Close the modal when the user clicks the dimmed area outside the dialog.
 $('overlay').addEventListener('click',event=>{if(event.target===$('overlay'))closeModal()});
 // Also allow closing the active modal with the Escape key.
@@ -1523,5 +1523,10 @@ main.shell>.nav button kbd,.nav-footer kbd{font-family:inherit;border:1px solid 
 @media(max-width:1200px){#tab-construction .pipeline-wrap{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:760px){#tab-construction .pipeline-wrap{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:560px){#modal.modal{padding:12px;width:100%}#modal .formgrid{grid-template-columns:1fr}#modal .wide{grid-column:1}#tab-construction .pipeline-wrap{grid-template-columns:1fr;overflow:visible}}
+</style>
+<style id="legendiz-test-modal-centered">
+#overlay.test-modal-centered{align-items:center;padding:20px 12px}
+#overlay.test-modal-centered #modal{max-height:calc(100dvh - 40px);overflow-y:auto;overscroll-behavior:contain}
+@media(max-height:700px){#overlay.test-modal-centered{align-items:flex-start}}
 </style>
 </body></html>
