@@ -975,7 +975,10 @@ async function cashAnalyticsOp(sql, profile) {
   };
   const dealInfo = activeDeals.map(l => {
     const event = firstDealEvent.get(l.id);
-    const ownerId = l.deal_owner_id || (l.in_construction ? (event?.by || l.construction_transferred_by || l.owner_id) : (l.owner_id || event?.by)) || "";
+    const eventOwner = event?.by && (isManagerRole(profileById.get(event.by)) || profileById.get(event.by)?.role === "agent") ? event.by : "";
+    const currentOwner = profileById.get(l.owner_id);
+    const ownerId = l.deal_owner_id || eventOwner ||
+      (currentOwner && (isManagerRole(currentOwner) || currentOwner.role === "agent") ? l.owner_id : l.construction_transferred_by || l.owner_id) || "";
     const owner = profileById.get(ownerId);
     const at = l.deal_reached_at || event?.at || l.construction_transferred_at || l.updated_at || l.created_at || "";
     return { id:l.id, amount:amountOf(l), owner_id:ownerId, owner_name:owner?.full_name||owner?.email||"Неизвестный сотрудник",
