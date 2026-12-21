@@ -1003,7 +1003,7 @@ async function cashAnalyticsOp(sql, profile) {
     const isAgentDeal = commissionOwner?.role === "agent" || owner?.role === "agent";
     return {
       id: l.id,
-      amount: isAgentDeal ? amountOf(l.commission_amount) : amountOf(l.manager_payout_amount),
+      amount: isAgentDeal ? amountOf(l.commission_amount) : (l.manager_payout_amount !== undefined && l.manager_payout_amount !== null ? amountOf(l.manager_payout_amount) : amountOf(l.budget)),
       owner_id: isAgentDeal ? (commissionOwnerId || ownerId) : ownerId,
       owner_name: (isAgentDeal ? commissionOwner : owner)?.full_name || (isAgentDeal ? commissionOwner : owner)?.email || "Неизвестный сотрудник",
       owner_role: isAgentDeal ? "agent" : (owner?.role || ""),
