@@ -293,6 +293,11 @@ async function buildHandoff(sql, agentId, managerId, comment, previous) {
     history: [...(previous?.history || []), { at: now, by: agentId, text: "Передано менеджеру " + (manager.full_name || manager.email) }] };
 }
 
+function amountOfCommission(value) {
+  const raw = typeof value === "number" ? value : Number(String(value ?? "").replace(/[^\d.]/g, ""));
+  return Number.isFinite(raw) && raw > 0 ? Math.round(raw * 100) / 100 : 0;
+}
+
 async function leadAction(sql, profile, input) {
   const id = String(input.lead_id || "");
   const lead = id ? await getDoc(sql, "leads", id) : null;
@@ -312,10 +317,16 @@ async function leadAction(sql, profile, input) {
     if (to === "Встреча" && canEditLead(profile, lead) && !(lead.next_contact && lead.next_contact_time && lead.next_contact_comment)) {
       throw httpError("Для встречи укажите в карточке дату, время и комментарий.", 409);
     }
+    let commissionMeta = {};
+    if (to === "Сделка" && profile.role === "agent" && from !== "Сделка") {
+      const commission = amountOfCommission(input.commission_amount);
+      if (!commission) throw httpError("Укажите сумму комиссии агента перед переводом на этап «Сделка».", 400);
+      commissionMeta = { commission_amount: commission, commission_owner_id: profile.id, commission_recorded_at: now };
+    }
     const dealMeta = to === "Сделка" && !lead.deal_reached_at
-      ? { deal_reached_at: now, deal_owner_id: lead.deal_owner_id || lead.owner_id || profile.id }
+      ? { deal_reached_at: now, deal_owner_id: profile.id }
       : {};
-    await save({ stage: to, ...dealMeta });
+    await save({ stage: to, ...dealMeta, ...commissionMeta });
     await addRecord(sql, "lead_stage_history", { lead_id: id, lead_name: lead.name || "", stage_from: from, stage_to: to, created_by: profile.id, note: null });
     const kind = { "Звонок": "call", "Встреча": "meeting", "Консультация": "other", "Бронь": "booking", "Договор": "contract" }[to];
     // Движение назад считается исправлением и не увеличивает счётчики действий.
@@ -968,9 +979,9 @@ async function cashAnalyticsOp(sql, profile) {
   const activeDeals = leads.filter(l => l.is_archived !== true && l.is_deleted !== true &&
     ((l.in_construction === true && ((STAGE_ALIASES[l.construction_sales_stage] || l.construction_sales_stage) === "Сделка" || !!l.deal_reached_at || firstDealEvent.has(l.id))) ||
       (STAGE_ALIASES[l.stage] || l.stage) === "Сделка") && l.stage !== "Расторгнут");
-  const amountOf = l => {
-    if (typeof l.budget === "number" && Number.isFinite(l.budget)) return Math.max(0, l.budget);
-    const n = Number(String(l.budget ?? "").replace(/\D/g, ""));
+  const amountOf = value => {
+    if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, value);
+    const n = Number(String(value ?? "").replace(/\D/g, ""));
     return Number.isFinite(n) ? Math.max(0, n) : 0;
   };
   const dealInfo = activeDeals.map(l => {
@@ -980,29 +991,47 @@ async function cashAnalyticsOp(sql, profile) {
     const ownerId = l.deal_owner_id || eventOwner ||
       (currentOwner && (isManagerRole(currentOwner) || currentOwner.role === "agent") ? l.owner_id : l.construction_transferred_by || l.owner_id) || "";
     const owner = profileById.get(ownerId);
+    const commissionOwnerId = l.commission_owner_id || (owner?.role === "agent" ? ownerId : "");
+    const commissionOwner = profileById.get(commissionOwnerId);
     const at = l.deal_reached_at || event?.at || l.construction_transferred_at || l.updated_at || l.created_at || "";
-    return { id:l.id, amount:amountOf(l), owner_id:ownerId, owner_name:owner?.full_name||owner?.email||"Неизвестный сотрудник",
-      owner_role:owner?.role||"", at, in_construction:l.in_construction===true };
+    const isAgentDeal = commissionOwner?.role === "agent" || owner?.role === "agent";
+    return {
+      id: l.id,
+      amount: isAgentDeal ? amountOf(l.commission_amount) : amountOf(l.budget),
+      owner_id: isAgentDeal ? (commissionOwnerId || ownerId) : ownerId,
+      owner_name: (isAgentDeal ? commissionOwner : owner)?.full_name || (isAgentDeal ? commissionOwner : owner)?.email || "Неизвестный сотрудник",
+      owner_role: isAgentDeal ? "agent" : (owner?.role || ""),
+      at,
+      in_construction: l.in_construction === true
+    };
   });
-  const month = dayOf(new Date().toISOString()).slice(0,7);
-  const sum = rows => rows.reduce((total,x)=>total+x.amount,0);
-  const own = dealInfo.filter(x=>x.owner_id===profile.id), ownMonth=own.filter(x=>dayOf(x.at).startsWith(month));
-  const result = { total:sum(own), month:sum(ownMonth), deal_count:own.length, deal_count_month:ownMonth.length };
+  const month = dayOf(new Date().toISOString()).slice(0, 7);
+  const sum = rows => rows.reduce((total, x) => total + x.amount, 0);
+  const own = dealInfo.filter(x => x.owner_id === profile.id);
+  const ownMonth = own.filter(x => dayOf(x.at).startsWith(month));
+  const result = { total: sum(own), month: sum(ownMonth), deal_count: own.length, deal_count_month: ownMonth.length };
   if (isLeader(profile)) {
-    const sales=dealInfo.filter(x=>!x.in_construction), construction=dealInfo.filter(x=>x.in_construction);
-    const people=profiles.filter(p=>p.is_active!==false&&(isManagerRole(p)||p.role==="agent")).map(p=>{
-      const rows=dealInfo.filter(x=>x.owner_id===p.id);
-      return {id:p.id,name:p.full_name||p.email||"Сотрудник",role:p.role,total:sum(rows),deals:rows.length};
-    }).sort((a,b)=>b.total-a.total);
-    return {total:sum(dealInfo),month:sum(dealInfo.filter(x=>dayOf(x.at).startsWith(month))),
-      sales:sum(sales),construction:sum(construction),sales_count:sales.length,construction_count:construction.length,people,month_key:month};
+    const managers = dealInfo.filter(x => x.owner_role !== "agent");
+    const agents = dealInfo.filter(x => x.owner_role === "agent");
+    const people = profiles.filter(p => p.is_active !== false && (isManagerRole(p) || p.role === "agent")).map(p => {
+      const rows = dealInfo.filter(x => x.owner_id === p.id);
+      return { id: p.id, name: p.full_name || p.email || "Сотрудник", role: p.role,
+        department: p.role === "agent" ? "Отдел Агентов" : "Отдел Менеджеров", total: sum(rows), deals: rows.length };
+    }).sort((a, b) => b.total - a.total);
+    return {
+      total: sum(dealInfo),
+      month: sum(dealInfo.filter(x => dayOf(x.at).startsWith(month))),
+      managers: sum(managers), agents: sum(agents),
+      managers_count: managers.length, agents_count: agents.length,
+      people, month_key: month
+    };
   }
-  if (!isManagerRole(profile)) throw httpError("Общая касса доступна менеджерам, руководителю и БОССУ.",403);
-  return {...result,month_key:month};
+  if (!isManagerRole(profile) && profile.role !== "agent") throw httpError("Общая касса доступна сотрудникам отдела менеджеров и отдела агентов, руководителю и БОССУ.", 403);
+  return { ...result, month_key: month };
 }
 
 
-function profileByRole(profiles,id){const p=profiles.find(x=>x.id===id);return p&&isManagerRole(p)?"Продажи":p?.role==="agent"?"Агенты":"Неизвестный отдел"}
+function profileByRole(profiles,id){const p=profiles.find(x=>x.id===id);return p&&isManagerRole(p)?"Отдел Менеджеров":p?.role==="agent"?"Отдел Агентов":"Неизвестный отдел"}
 async function aiRejectionAnalysisOp(sql, profile, input) {
   if (!isLeader(profile)) throw httpError("Анализ причин отказов доступен только руководителю и БОССУ.",403);
   const apiKey=String(process.env.AI_API_KEY||"").trim(),folderId=String(process.env.AI_FOLDER_ID||"").trim();
@@ -1012,7 +1041,7 @@ async function aiRejectionAnalysisOp(sql, profile, input) {
   const [leads,profiles,history]=await Promise.all(["leads","profiles","lead_stage_history"].map(c=>getCollection(sql,c)));
   const names=new Map(profiles.map(p=>[p.id,p.full_name||p.email||"Сотрудник"]));
   const rejected=leads.filter(l=>l.is_archived!==true&&l.rejection_reason&&dayOf(l.rejected_at||history.filter(h=>h.lead_id===l.id&&h.stage_to==="Отказ").map(h=>h.created_at).sort()[0]||l.updated_at)>=from&&dayOf(l.rejected_at||history.filter(h=>h.lead_id===l.id&&h.stage_to==="Отказ").map(h=>h.created_at).sort()[0]||l.updated_at)<=to)
-    .slice(0,250).map(l=>({reason:String(l.rejection_reason).slice(0,700),direction:String(l.direction||""),stage_before:String(history.filter(h=>h.lead_id===l.id&&h.stage_to==="Отказ").sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))[0]?.stage_from||""),department:l.in_construction?"Строительство":profileByRole(profiles,l.owner_id),owner:names.get(l.owner_id)||"Неизвестно"}));
+    .slice(0,250).map(l=>({reason:String(l.rejection_reason).slice(0,700),direction:String(l.direction||""),stage_before:String(history.filter(h=>h.lead_id===l.id&&h.stage_to==="Отказ").sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))[0]?.stage_from||""),department:profileByRole(profiles,l.owner_id),owner:names.get(l.owner_id)||"Неизвестно"}));
   if(!rejected.length)return {ok:true,answer:"За выбранный период нет отказов с заполненной причиной. Для достоверного анализа менеджерам нужно фиксировать причину при переводе лида в отказ.",count:0,period:{from,to}};
   const endpoint=String(process.env.AI_API_URL||"https://ai.api.cloud.yandex.net/v1/chat/completions").trim();
   let parsedUrl;try{parsedUrl=new URL(endpoint)}catch{throw httpError("Некорректный AI_API_URL.",503)}
