@@ -409,12 +409,26 @@ async function leadAction(sql, profile, input) {
     if (!canEditLead(profile, lead)) throw httpError("Встречу назначает ответственный сотрудник или руководитель.", 403);
     const old = lead.meeting, cancelled = input.cancel === true;
     if (cancelled && (!old || old.cancelled)) throw httpError("Нет активной встречи.", 409);
+    const advance = input.advance_to_meeting === true;
+    const currentStage = STAGE_ALIASES[lead.stage] || lead.stage || "Заявка";
+    if (advance && currentStage !== "Звонок") throw httpError("Перевести на этап «Встреча» можно только лид со стадии «Звонок». Обновите карточку.", 409);
     const date = String(input.date || ""), time = String(input.time || ""), comment = cancelled ? "" : cleanComment(input.comment);
     if (!cancelled && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time) || !comment)) throw httpError("Укажите дату, время и цель встречи.", 400);
     const text = cancelled ? `Отменена встреча ${old.date} ${old.time}` : `${old && !old.cancelled ? `Было ${old.date} ${old.time} «${old.comment}», стало` : "Назначена"} ${date} ${time} «${comment}»`;
     const next = cancelled ? { ...old, cancelled: true } : { date, time, comment, cancelled: false };
-    await save({ meeting: { ...next, history: [...(old?.history || []), { at: now, by: profile.id, text }] } });
+    const changes = { meeting: { ...next, history: [...(old?.history || []), { at: now, by: profile.id, text }] } };
+    if (advance && !cancelled) {
+      changes.stage = "Встреча";
+      changes.next_contact = date;
+      changes.next_contact_time = time;
+      changes.next_contact_comment = comment;
+    }
+    await save(changes);
     await logChange(sql, lead, profile.id, "Встреча", text);
+    if (advance && !cancelled) {
+      await addRecord(sql, "lead_stage_history", { lead_id: id, lead_name: lead.name || "", stage_from: currentStage, stage_to: "Встреча", created_by: profile.id, note: text });
+      await addRecord(sql, "activities", { lead_id: id, kind: "meeting", note: `Назначена встреча ${date} ${time}: ${comment}`, occurred_at: now, created_by: profile.id });
+    }
   } else if (input.action === "assign") {
     if (!ownerOrAdmin) throw httpError("Передавать можно только свой лид.", 403);
     const direction = String(input.direction || "").trim();
