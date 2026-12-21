@@ -323,10 +323,16 @@ async function leadAction(sql, profile, input) {
       if (!commission) throw httpError("Укажите сумму комиссии агента перед переводом на этап «Сделка».", 400);
       commissionMeta = { commission_amount: commission, commission_owner_id: profile.id, commission_recorded_at: now };
     }
+    let managerPayoutMeta = {};
+    if (to === "Сделка" && isManagerRole(profile) && from !== "Сделка") {
+      const payout = amountOfCommission(input.manager_payout_amount);
+      if (!payout) throw httpError("Укажите сумму, которую менеджер получит по договору, перед переводом на этап «Сделка».", 400);
+      managerPayoutMeta = { manager_payout_amount: payout, manager_payout_owner_id: lead.deal_owner_id || lead.owner_id || profile.id, manager_payout_recorded_at: now };
+    }
     const dealMeta = to === "Сделка" && !lead.deal_reached_at
       ? { deal_reached_at: now, deal_owner_id: profile.role === "agent" ? profile.id : (lead.deal_owner_id || lead.owner_id || profile.id) }
       : {};
-    await save({ stage: to, ...dealMeta, ...commissionMeta });
+    await save({ stage: to, ...dealMeta, ...commissionMeta, ...managerPayoutMeta });
     await addRecord(sql, "lead_stage_history", { lead_id: id, lead_name: lead.name || "", stage_from: from, stage_to: to, created_by: profile.id, note: null });
     const kind = { "Звонок": "call", "Встреча": "meeting", "Консультация": "other", "Бронь": "booking", "Договор": "contract" }[to];
     // Движение назад считается исправлением и не увеличивает счётчики действий.
@@ -997,7 +1003,7 @@ async function cashAnalyticsOp(sql, profile) {
     const isAgentDeal = commissionOwner?.role === "agent" || owner?.role === "agent";
     return {
       id: l.id,
-      amount: isAgentDeal ? amountOf(l.commission_amount) : amountOf(l.budget),
+      amount: isAgentDeal ? amountOf(l.commission_amount) : amountOf(l.manager_payout_amount),
       owner_id: isAgentDeal ? (commissionOwnerId || ownerId) : ownerId,
       owner_name: (isAgentDeal ? commissionOwner : owner)?.full_name || (isAgentDeal ? commissionOwner : owner)?.email || "Неизвестный сотрудник",
       owner_role: isAgentDeal ? "agent" : (owner?.role || ""),
@@ -1143,13 +1149,27 @@ async function setDocument(sql, profile, user, input) {
     if (old?.agent_requests) data.agent_requests = old.agent_requests;
     if (old?.commercial_handoff) data.commercial_handoff = old.commercial_handoff;
     if (data.stage && data.stage !== old?.stage && !ALL_STAGES.has(data.stage)) throw httpError("Недопустимый этап.");
-    if (data.stage === "Сделка" && old?.stage !== "Сделка" && !old?.deal_reached_at) {
-      data.deal_reached_at = new Date().toISOString();
-      data.deal_owner_id = old?.deal_owner_id || old?.owner_id || profile.id;
+    if (data.stage === "Сделка" && old?.stage !== "Сделка") {
+      if (isManagerRole(profile)) {
+        const payout = amountOfCommission(data.manager_payout_amount);
+        if (!payout) throw httpError("Укажите сумму, которую менеджер получит по договору, перед переводом на этап «Сделка».", 400);
+        data.manager_payout_amount = payout;
+        data.manager_payout_owner_id = old?.deal_owner_id || old?.owner_id || profile.id;
+        data.manager_payout_recorded_at = new Date().toISOString();
+      }
+      if (!old?.deal_reached_at) {
+        data.deal_reached_at = new Date().toISOString();
+        data.deal_owner_id = old?.deal_owner_id || old?.owner_id || profile.id;
+      }
     }
     if (old?.deal_reached_at) {
       data.deal_reached_at = old.deal_reached_at;
       data.deal_owner_id = old.deal_owner_id || data.deal_owner_id || old.owner_id;
+    }
+    if (old?.manager_payout_amount !== undefined && data.manager_payout_amount === undefined) {
+      data.manager_payout_amount = old.manager_payout_amount;
+      data.manager_payout_owner_id = old.manager_payout_owner_id || old.deal_owner_id || old.owner_id;
+      data.manager_payout_recorded_at = old.manager_payout_recorded_at || null;
     }
     for (const [field, pattern] of [["next_contact", /^\d{4}-\d{2}-\d{2}$/], ["next_contact_time", /^\d{2}:\d{2}(:\d{2})?$/]]) {
       if (data[field] && data[field] !== old?.[field] && !pattern.test(data[field])) throw httpError("Некорректная дата или время касания.");
