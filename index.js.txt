@@ -2010,7 +2010,10 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
     if (apiError && typeof apiError === "object") {
       const errorCode = apiError.code;
       const errorMessage = describeAvitoError(apiError.message);
-      if ((errorCode !== undefined && Number(errorCode) !== 0) || errorMessage) {
+      const hasApiError = errorCode !== undefined
+        ? Number(errorCode) !== 0
+        : Boolean(errorMessage);
+      if (hasApiError) {
         throw httpError("CallTracking API: " + (errorMessage || describeAvitoError(apiError)).slice(0, 240), 502);
       }
     } else if (apiError) {
@@ -2044,6 +2047,7 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
   for (const range of ranges) {
     let offset = 0;
     let rangePages = 0;
+    let morePagesRemain = false;
     while (rangePages < maxPagesPerRange) {
       const calls = await fetchPage(offset, range);
       pages++;
@@ -2090,10 +2094,14 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
 
       if (calls.length < 100) break;
       offset += calls.length;
+      if (rangePages >= maxPagesPerRange) {
+        morePagesRemain = true;
+        break;
+      }
       await new Promise(resolve => setTimeout(resolve, 250));
     }
 
-    if (rangePages >= maxPagesPerRange) {
+    if (morePagesRemain) {
       throw httpError("Для одного временного периода найдено больше 10 000 звонков. Часть записей уже безопасно сохранена, повторите синхронизацию для продолжения.", 503);
     }
   }
