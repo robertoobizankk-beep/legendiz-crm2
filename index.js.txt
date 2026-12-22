@@ -2386,7 +2386,7 @@ async function avitoApiDiagnostics(sql, profile) {
     linkOk = false;
     linkMessage = "Звонки получены (" + calls.length + "), но статистика не вернула пары itemId + employeeId.";
   } else {
-    linkOk = mappedCalls > 0;
+    linkOk = mappedCalls > 0 && employeeMap.size > 0 && employeeNotInHierarchy === 0;
     linkMessage = "Звонков в выборке: " + calls.length + "; с itemId: " + withItemId + "; предварительно сопоставлено объявлению сотрудника по агрегированной статистике: " + mappedCalls + "; без itemId: " + noItemId + "; нет совпадения в статистике: " + noStatsMatch + "; неоднозначных: " + ambiguous + "; employeeId не найден в иерархии: " + employeeNotInHierarchy + ". Это предварительная связь объявления с сотрудником, а не employeeId внутри конкретного звонка."
     if (examples.length) linkMessage += " Примеры itemId → сотрудник: " + examples.map(example => example.item_id + " → " + example.employee_name + " (ID " + example.employee_id + ")").join("; ") + ".";
     if (!mappedCalls) linkMessage += " Автоматическое распределение пока нельзя включать."
