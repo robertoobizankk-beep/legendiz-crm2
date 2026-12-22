@@ -2433,92 +2433,6 @@ async function avitoApiDiagnostics(sql, profile) {
   const employeeResult = results.find(item => item.key === "hierarchy_employees");
   if (employeeResult?.ok) employeeResult.message = "Получено сотрудников: " + employees.length + (employees.length ? ". Список доступен для сопоставления." : ". Проверьте структуру ответа и доступ к иерархии.");
 
-  const items = await request("items", "Список объявлений для определения категорий", "/core/v1/items?status=active&per_page=100&page=1");
-
-  // Прямая read-only проверка: объявления каждого сотрудника по категориям,
-  // найденным в реальном ответе списка объявлений. Никаких привязок в Avito/YDB не меняем.
-  const itemRows = items.data?.resources
-    || items.data?.items
-    || items.data?.result?.resources
-    || items.data?.result?.items
-    || [];
-  const categoryIds = [...new Set((Array.isArray(itemRows) ? itemRows : [])
-    .map(row => Number(row?.categoryId ?? row?.category_id ?? row?.category?.id ?? row?.category?.categoryId ?? 0))
-    .filter(id => Number.isInteger(id) && id > 0))];
-  const directItemEmployees = new Map();
-  let employeeCategoryChecks = 0, directListingPages = 0, directListingErrors = 0;
-  const requestListingMap = async (employeeId, categoryId) => {
-    let lastItemId = null;
-    let completed = false;
-    for (let page = 0; page < 30; page++) {
-      let response;
-      try {
-        response = await fetch("https://api.avito.ru/listItemsByEmployeeIdV1", {
-          method: "POST",
-          headers: { "Authorization": "Bearer " + accessToken, "Accept": "application/json", "Content-Type": "application/json" },
-          body: JSON.stringify({ employeeId: Number(employeeId), categoryId, ...(lastItemId ? { lastItemId } : {}) }),
-          signal: AbortSignal.timeout(20000)
-        });
-      } catch {
-        directListingErrors++;
-        return;
-      }
-      const raw = await response.text();
-      let data = null;
-      try { data = raw ? JSON.parse(raw) : null; } catch {}
-      directListingPages++;
-      const apiError = data?.error;
-      const hasApiError = apiError && (
-        (apiError.code !== undefined && Number(apiError.code) !== 0)
-        || (apiError.message && String(apiError.message).trim())
-      );
-      if (!response.ok || hasApiError) {
-        directListingErrors++;
-        return;
-      }
-      const idsRaw = data?.items || data?.result?.items || data?.result || [];
-      const ids = Array.isArray(idsRaw) ? idsRaw : [];
-      for (const rawId of ids) {
-        const id = String(typeof rawId === "object" ? (rawId?.itemId ?? rawId?.id ?? "") : rawId);
-        if (!id || id === "0") continue;
-        if (!directItemEmployees.has(id)) directItemEmployees.set(id, new Set());
-        directItemEmployees.get(id).add(String(employeeId));
-      }
-      const hasNext = Boolean(data?.hasNext ?? data?.result?.hasNext);
-      if (!hasNext || !ids.length) { completed = true; return; }
-      const last = ids[ids.length - 1];
-      lastItemId = String(typeof last === "object" ? (last?.itemId ?? last?.id ?? "") : last);
-      if (!lastItemId) { completed = true; return; }
-    }
-    if (!completed) directListingErrors++;
-  };
-  if (employees.length && categoryIds.length) {
-    for (const employee of employees) {
-      const employeeId = String(employee?.employeeId ?? employee?.employee_id ?? employee?.id ?? "");
-      if (!/^\d+$/.test(employeeId) || Number(employeeId) <= 0) continue;
-      for (const categoryId of categoryIds) {
-        employeeCategoryChecks++;
-        await requestListingMap(employeeId, categoryId);
-      }
-    }
-  }
-  const directConflicts = [...directItemEmployees.entries()].filter(([, ids]) => ids.size !== 1);
-  const directExamples = [...directItemEmployees.entries()].slice(0, 8).map(([itemId, ids]) => {
-    const employeeIds = [...ids];
-    const employeeNames = employeeIds.map(id => employeeMap.get(id) || ("ID " + id));
-    return "объявление " + itemId + " → " + employeeNames.join(" / ");
-  });
-  const directMapOk = employees.length > 0 && categoryIds.length > 0 && employeeCategoryChecks > 0 && directListingErrors === 0;
-  results.push({
-    key: "employee_listing_map",
-    label: "Прямая связка сотрудник Avito → объявления",
-    ok: directMapOk,
-    http_status: null,
-    message: "Сотрудников: " + employees.length + "; категории из активных объявлений: " + (categoryIds.join(", ") || "не определены") + "; проверок сотрудник×категория: " + employeeCategoryChecks + "; страниц API: " + directListingPages + "; объявлений с привязкой: " + directItemEmployees.size + "; конфликтных привязок: " + directConflicts.length + "; ошибок запросов: " + directListingErrors + ". " +
-      (directExamples.length ? "Примеры: " + directExamples.join("; ") + ". " : "") +
-      (categoryIds.length ? "Это текущая привязка объявления к сотруднику, не историческая привязка на дату старого звонка." : "Автоматически подставлять categoryId не стали: сначала нужно получить категории объявлений.")
-  });
-
   const statsResponse = userId
     ? await request("calls_stats", "Агрегированная статистика звонков по объявлениям и сотрудникам", "/core/v1/accounts/" + encodeURIComponent(userId) + "/calls/stats/", "POST", { dateFrom, dateTo })
     : { ok: false, data: null };
@@ -2536,16 +2450,20 @@ async function avitoApiDiagnostics(sql, profile) {
   // Сопоставляем только однозначные пары и ничего не переназначаем в аккаунте.
   const statsRaw = statsResponse.data?.result?.items
     || statsResponse.data?.items
-    || statsResponse.data?.result
     || [];
   const statsItems = Array.isArray(statsRaw) ? statsRaw : [];
-  const itemEmployees = new Map();
+  const dayItemEmployees = new Map();
   for (const row of statsItems) {
     const itemId = String(row?.itemId ?? row?.item_id ?? "");
     const employeeId = String(row?.employeeId ?? row?.employee_id ?? "");
-    if (!itemId || !employeeId) continue;
-    if (!itemEmployees.has(itemId)) itemEmployees.set(itemId, new Set());
-    itemEmployees.get(itemId).add(employeeId);
+    if (!itemId || itemId === "0" || !employeeId) continue;
+    for (const day of (Array.isArray(row?.days) ? row.days : [])) {
+      const date = String(day?.date || "").slice(0, 10);
+      if (!date || Number(day?.calls || 0) <= 0) continue;
+      const key = date + "|" + itemId;
+      if (!dayItemEmployees.has(key)) dayItemEmployees.set(key, new Set());
+      dayItemEmployees.get(key).add(employeeId);
+    }
   }
 
   const callRaw = callTrackingResponse.data?.calls
@@ -2562,9 +2480,10 @@ async function avitoApiDiagnostics(sql, profile) {
   if (calls.length && !callTrackingHasApiError) {
     for (const call of calls) {
       const itemId = String(call?.itemId ?? call?.item_id ?? "");
-      if (!itemId) { noItemId++; continue; }
+      if (!itemId || itemId === "0") { noItemId++; continue; }
       withItemId++;
-      const ids = itemEmployees.get(itemId);
+      const date = String(call?.callTime || call?.call_time || "").slice(0, 10);
+      const ids = dayItemEmployees.get(date + "|" + itemId);
       if (!ids || !ids.size) { noStatsMatch++; continue; }
       const positiveIds = [...ids].filter(id => id !== "0");
       if (positiveIds.length !== 1 || ids.has("0")) { ambiguous++; continue; }
@@ -2573,7 +2492,7 @@ async function avitoApiDiagnostics(sql, profile) {
       const employeeName = employeeMap.get(employeeId);
       if (!employeeName) employeeNotInHierarchy++;
       if (examples.length < 8 && !examples.some(example => example.item_id === itemId)) {
-        examples.push({ item_id: itemId, employee_id: employeeId, employee_name: employeeName || "Не найден в списке сотрудников" });
+        examples.push({ item_id: itemId, employee_id: employeeId, employee_name: employeeName || "Не найден в списке сотрудников", date });
       }
     }
   }
@@ -2581,7 +2500,7 @@ async function avitoApiDiagnostics(sql, profile) {
   let linkMessage = "";
   if (!callTrackingResponse.ok || !statsResponse.ok) {
     linkOk = false;
-    linkMessage = "Не удалось получить одновременно звонки CallTracking и статистику по сотрудникам. Сопоставление не подтверждено.";
+    linkMessage = "Не удалось получить одновременно звонки CallTracking и дневную статистику по сотрудникам. Сопоставление не подтверждено.";
   } else if (callTrackingHasApiError) {
     linkOk = false;
     linkMessage = "CallTracking вернул ошибку API: " + String(callTrackingError?.message || "код " + callTrackingError?.code).slice(0, 150);
@@ -2590,16 +2509,16 @@ async function avitoApiDiagnostics(sql, profile) {
     linkMessage = "API доступны, но за последние 7 дней не получено ни одного звонка. Проверить связь звонка с сотрудником пока невозможно.";
   } else if (!statsItems.length) {
     linkOk = false;
-    linkMessage = "Звонки получены (" + calls.length + "), но статистика не вернула пары itemId + employeeId.";
+    linkMessage = "Звонки получены (" + calls.length + "), но дневная статистика не вернула пары itemId + employeeId + date.";
   } else {
     linkOk = mappedCalls > 0 && employeeMap.size > 0 && employeeNotInHierarchy === 0;
-    linkMessage = "Звонков в выборке: " + calls.length + "; с itemId: " + withItemId + "; предварительно сопоставлено объявлению сотрудника по агрегированной статистике: " + mappedCalls + "; без itemId: " + noItemId + "; нет совпадения в статистике: " + noStatsMatch + "; неоднозначных: " + ambiguous + "; employeeId не найден в иерархии: " + employeeNotInHierarchy + ". Это предварительная связь объявления с сотрудником, а не employeeId внутри конкретного звонка."
-    if (examples.length) linkMessage += " Примеры itemId → сотрудник: " + examples.map(example => example.item_id + " → " + example.employee_name + " (ID " + example.employee_id + ")").join("; ") + ".";
-    if (!mappedCalls) linkMessage += " Автоматическое распределение пока нельзя включать."
+    linkMessage = "Звонков в выборке: " + calls.length + "; с itemId: " + withItemId + "; сопоставлено по itemId и дате звонка: " + mappedCalls + "; без itemId: " + noItemId + "; нет совпадения в дневной статистике: " + noStatsMatch + "; неоднозначных: " + ambiguous + "; employeeId не найден в иерархии: " + employeeNotInHierarchy + ". Это атрибуция Avito по статистике на дату звонка, а не поле employeeId внутри CallTracking-записи.";
+    if (examples.length) linkMessage += " Примеры: " + examples.map(example => example.date + " · " + example.item_id + " → " + example.employee_name + " (ID " + example.employee_id + ")").join("; ") + ".";
+    if (!mappedCalls) linkMessage += " Автоматическое распределение пока нельзя считать подтверждённым.";
   }
   results.push({
     key: "call_employee_link",
-    label: "Связка звонок → объявление → сотрудник",
+    label: "Связка звонок → объявление → сотрудник по дате",
     ok: linkOk,
     http_status: callTrackingResponse.status || statsResponse.status || null,
     message: linkMessage
