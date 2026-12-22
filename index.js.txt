@@ -1152,6 +1152,24 @@ async function avitoAccountDelete(sql,profile,input) {
  return {ok:true,preserved_calls:linked.length};
 }
 
+async function avitoCallAssign(sql,profile,input) {
+ if(!isLeader(profile))throw httpError("Назначать звонки может только руководитель или БОСС.",403);
+ const id=String(input.call_id||""),ownerId=String(input.owner_id||"");
+ const call=await getDoc(sql,"avito_calls",id);
+ if(!call)throw httpError("Звонок не найден.",404);
+ const employee=await getDoc(sql,"profiles",ownerId);
+ if(!employee||employee.is_active===false||!["manager","sales","agent","boss","admin"].includes(employee.role))throw httpError("Выберите действующего сотрудника.",400);
+ const now=new Date().toISOString();
+ await putDoc(sql,"avito_calls",id,{...call,owner_id:ownerId,unassigned:false,assigned_by:profile.id,assigned_at:now});
+ if(call.ad_id){
+  const state=await getDoc(sql,"avito_view_state","corporate_calltracking")||{id:"corporate_calltracking"};
+  const map={...(state.item_owner_map||{}),[String(call.ad_id)]:ownerId};
+  await putDoc(sql,"avito_view_state","corporate_calltracking",{...state,item_owner_map:map,updated_at:now});
+ }
+ await addRecord(sql,"audit_log",{entity_type:"avito_call",entity_id:id,action:"assign",actor_id:profile.id,actor_role:profile.role,occurred_at:now,details:"Звонок назначен сотруднику "+(employee.full_name||employee.email||ownerId)+(call.ad_id?" с сохранением привязки объявления №"+call.ad_id:"")});
+ return {ok:true,owner_id:ownerId,ad_mapping_saved:!!call.ad_id};
+}
+
 async function avitoCallConvert(sql,profile,user,input) {
  const callId=String(input.call_id||"");
  if(!callId)throw httpError("Не указан звонок Avito.",400);
@@ -1967,8 +1985,8 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
         waiting_duration: Number(item?.waitingDuration ?? item?.waiting_duration ?? 0),
         status: talkDuration > 0 ? "answered" : "missed",
         source: "avito_calltracking",
-        owner_id: existing?.owner_id || null,
-        unassigned: !existing?.owner_id,
+        owner_id: existing?.owner_id || (itemId == null ? null : state.item_owner_map?.[String(itemId)] || null),
+        unassigned: !(existing?.owner_id || (itemId == null ? null : state.item_owner_map?.[String(itemId)])),
         account_id: null,
         imported_at: existing?.imported_at || now.toISOString(),
         updated_at: now.toISOString()
@@ -2148,6 +2166,7 @@ export async function handler(event) {
     if (input.op === "ai_rejection_analysis") return response(200, await aiRejectionAnalysisOp(sql, profile, input), event);
     if (input.op === "journal") return response(200, await journalOp(sql, profile), event);
     if (input.op === "avito_all") return response(200, await avitoAll(sql, profile), event);
+    if (input.op === "avito_call_assign") return response(200, await avitoCallAssign(sql, profile, input), event);
     if (input.op === "avito_call_convert") return response(200, await avitoCallConvert(sql, profile, user, input), event);
     if (input.op === "avito_account_save") return response(200, await avitoAccountSave(sql, profile, input), event);
     if (input.op === "avito_account_disconnect") return response(200, await avitoAccountDisconnect(sql, profile, input), event);
