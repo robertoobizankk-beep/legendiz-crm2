@@ -2521,6 +2521,14 @@ async function avitoApiDiagnostics(sql, profile) {
     : { ok: false, data: null };
   if (!userId) results.push({ key: "calls_stats", label: "Агрегированная статистика звонков по объявлениям и сотрудникам", ok: false, http_status: 0, message: "Не удалось получить ID главного аккаунта." });
 
+  const callTrackingState = await getDoc(sql, "avito_view_state", "corporate_calltracking") || { id: "corporate_calltracking" };
+  const diagnosticsLock = Date.parse(callTrackingState.sync_lock_until || "");
+  if (Number.isFinite(diagnosticsLock) && diagnosticsLock > Date.now()) {
+    throw httpError("Сейчас выполняется импорт звонков. Диагностику CallTracking можно запустить после завершения импорта.", 409);
+  }
+  const lastCallTrackingRequest = Date.parse(callTrackingState.last_calltracking_request_at || "");
+  const callTrackingWait = Number.isFinite(lastCallTrackingRequest) ? Math.max(0, 12500 - (Date.now() - lastCallTrackingRequest)) : 0;
+  if (callTrackingWait) await new Promise(resolve => setTimeout(resolve, callTrackingWait));
   const callTrackingResponse = await request(
     "calltracking_calls_sample",
     "Примеры звонков CallTracking за 7 дней",
@@ -2528,6 +2536,9 @@ async function avitoApiDiagnostics(sql, profile) {
     "POST",
     { dateTimeFrom: callDateFrom, dateTimeTo: now.toISOString(), limit: 100, offset: 0 }
   );
+  await putDoc(sql, "avito_view_state", "corporate_calltracking", {
+    ...callTrackingState, id: "corporate_calltracking", last_calltracking_request_at: new Date().toISOString()
+  });
 
   // Статистика Авито агрегирована по дням, но содержит пару itemId + employeeId.
   // Сопоставляем только однозначные пары и ничего не переназначаем в аккаунте.
