@@ -1160,7 +1160,7 @@ async function avitoCallAssign(sql,profile,input) {
  const employee=await getDoc(sql,"profiles",ownerId);
  if(!employee||employee.is_active===false||!["manager","sales","agent","boss","admin"].includes(employee.role))throw httpError("Выберите действующего сотрудника.",400);
  const now=new Date().toISOString();
- await putDoc(sql,"avito_calls",id,{...call,owner_id:ownerId,unassigned:false,assigned_by:profile.id,assigned_at:now});
+ await putDoc(sql,"avito_calls",id,{...call,owner_id:ownerId,unassigned:false,assignment_source:"manual",assignment_confidence:"manual",assigned_by:profile.id,assigned_at:now});
  if(call.ad_id){
   const state=await getDoc(sql,"avito_view_state","corporate_calltracking")||{id:"corporate_calltracking"};
   const map={...(state.item_owner_map||{}),[String(call.ad_id)]:ownerId};
