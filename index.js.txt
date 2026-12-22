@@ -2328,6 +2328,7 @@ async function avitoApiDiagnostics(sql, profile) {
   let employeeCategoryChecks = 0, directListingPages = 0, directListingErrors = 0;
   const requestListingMap = async (employeeId, categoryId) => {
     let lastItemId = null;
+    let completed = false;
     for (let page = 0; page < 30; page++) {
       let response;
       try {
@@ -2345,7 +2346,12 @@ async function avitoApiDiagnostics(sql, profile) {
       let data = null;
       try { data = raw ? JSON.parse(raw) : null; } catch {}
       directListingPages++;
-      if (!response.ok) {
+      const apiError = data?.error;
+      const hasApiError = apiError && (
+        (apiError.code !== undefined && Number(apiError.code) !== 0)
+        || (apiError.message && String(apiError.message).trim())
+      );
+      if (!response.ok || hasApiError) {
         directListingErrors++;
         return;
       }
@@ -2358,16 +2364,17 @@ async function avitoApiDiagnostics(sql, profile) {
         directItemEmployees.get(id).add(String(employeeId));
       }
       const hasNext = Boolean(data?.hasNext ?? data?.result?.hasNext);
-      if (!hasNext || !ids.length) return;
+      if (!hasNext || !ids.length) { completed = true; return; }
       const last = ids[ids.length - 1];
       lastItemId = String(typeof last === "object" ? (last?.itemId ?? last?.id ?? "") : last);
-      if (!lastItemId) return;
+      if (!lastItemId) { completed = true; return; }
     }
+    if (!completed) directListingErrors++;
   };
   if (employees.length && categoryIds.length) {
     for (const employee of employees) {
       const employeeId = String(employee?.employeeId ?? employee?.employee_id ?? employee?.id ?? "");
-      if (!/^\\d+$/.test(employeeId) || Number(employeeId) <= 0) continue;
+      if (!/^\d+$/.test(employeeId) || Number(employeeId) <= 0) continue;
       for (const categoryId of categoryIds) {
         employeeCategoryChecks++;
         await requestListingMap(employeeId, categoryId);
