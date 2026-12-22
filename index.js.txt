@@ -1983,6 +1983,51 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
     );
   }
 
+  const fetchPage = async (offset, range) => {
+    let apiResponse;
+    try {
+      apiResponse = await fetch("https://api.avito.ru/calltracking/v1/getCalls/", {
+        method: "POST",
+        headers: {
+          "Authorization": "Bearer " + accessToken,
+          "Content-Type": "application/json",
+          "Accept": "application/json"
+        },
+        body: JSON.stringify({
+          dateTimeFrom: range.from,
+          dateTimeTo: range.to,
+          limit: 100,
+          offset
+        }),
+        signal: AbortSignal.timeout(12000)
+      });
+    } catch (error) {
+      throw httpError("Не удалось обратиться к CallTracking API Авито: " + (error?.name === "TimeoutError" ? "истекло время ожидания." : "ошибка сетевого соединения."), 502);
+    }
+    const raw = await apiResponse.text();
+    let payload = {};
+    try { payload = raw ? JSON.parse(raw) : {}; }
+    catch {
+      if (apiResponse.ok) throw httpError("CallTracking API вернул не JSON. Проверьте формат ответа Avito.", 502);
+    }
+    if (!apiResponse.ok) {
+      const detail = describeAvitoError(payload?.error || payload?.message || payload);
+      throw httpError("CallTracking API вернул HTTP " + apiResponse.status + "." + (detail ? " Причина: " + detail.slice(0, 240) : " Проверьте права приложения на CallTracking."), apiResponse.status === 401 || apiResponse.status === 403 ? 502 : 503);
+    }
+    const apiError = payload?.error;
+    if (apiError && typeof apiError === "object") {
+      const errorCode = apiError.code;
+      const errorMessage = describeAvitoError(apiError.message);
+      const hasApiError = errorCode !== undefined ? Number(errorCode) !== 0 : Boolean(errorMessage);
+      if (hasApiError) throw httpError("CallTracking API: " + (errorMessage || describeAvitoError(apiError)).slice(0, 240), 502);
+    } else if (apiError) {
+      throw httpError("CallTracking API: " + describeAvitoError(apiError).slice(0, 240), 502);
+    }
+    const calls = Array.isArray(payload) ? payload : payload?.calls;
+    if (!Array.isArray(calls)) throw httpError("Avito ответило без списка calls. Синхронизация остановлена.", 502);
+    return calls;
+  };
+
   const stateId = "corporate_calltracking";
   let state = await getDoc(sql, "avito_view_state", stateId) || { id: stateId };
   const now = new Date();
