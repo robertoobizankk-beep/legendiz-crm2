@@ -2094,9 +2094,9 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
   }
   const activeLockUntil = Date.parse(state.sync_lock_until || "");
   if (Number.isFinite(activeLockUntil) && activeLockUntil > Date.now()) {
-    throw httpError("Синхронизация уже выполняется в другой вкладке. Подождите около 30 секунд и повторите.", 409);
+    throw httpError("Синхронизация уже выполняется в другой вкладке. Подождите около 45 секунд и повторите.", 409);
   }
-  state = { ...state, sync_lock_owner: profile.id, sync_lock_until: new Date(Date.now() + 35000).toISOString() };
+  state = { ...state, sync_lock_owner: profile.id, sync_lock_until: new Date(Date.now() + 45000).toISOString() };
   await putDoc(sql, "avito_view_state", stateId, state);
 
   // Дневная статистика Avito содержит itemId + employeeId + date.
