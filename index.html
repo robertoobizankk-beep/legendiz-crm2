@@ -923,6 +923,7 @@ async function runAvitoCallTracking(mode,range=null){
    alert(result.message+extra+(result.mapping_warning?'\n\n'+result.mapping_warning:''));
   }else alert('Avito не подтвердил операцию.');
  }catch(e){
+  try{await loadAvito();}catch{}
   if($('avitoHistoryProgress'))$('avitoHistoryProgress').textContent=e.message||'Импорт остановлен. Можно продолжить повторным нажатием.';
   alert(e.message||'Не удалось выполнить запрос к Avito.');
  }finally{
@@ -931,6 +932,7 @@ async function runAvitoCallTracking(mode,range=null){
  }
 }
 async function runAvitoHistoryImport(){
+ if(avitoData.sync_progress){await runAvitoCallTracking('sync');return;}
  const from_date=$('avitoHistoryFrom')?.value,to_date=$('avitoHistoryTo')?.value;
  if(!from_date||!to_date){alert('Укажите начало и конец периода.');return;}
  if(from_date>to_date){alert('Дата начала не может быть позже даты окончания.');return;}
@@ -995,6 +997,7 @@ function renderAvito(){
  const mapSection=$('avitoEmployeeMappingSection'),historySection=document.querySelector('.avito-history-tools');
  if(mapSection)mapSection.classList.toggle('hidden',!leader);
  if(historySection)historySection.classList.toggle('hidden',!leader);
+ if($('avitoHistoryBtn'))$('avitoHistoryBtn').textContent=avitoData.sync_progress?'Продолжить загрузку':'Загрузить историю';
  if(leader){
   const today=new Date(),from=new Date(today.getTime());from.setFullYear(from.getFullYear()-1);
   if($('avitoHistoryFrom')&&!$('avitoHistoryFrom').value)$('avitoHistoryFrom').value=from.toISOString().slice(0,10);
