@@ -2318,6 +2318,68 @@ async function avitoApiConnectionCheck(sql, profile) {
   };
 }
 
+
+async function avitoApiDiagnostics(sql, profile) {
+  if (!isLeader(profile)) throw httpError("Проверять доступы Авито может только руководитель или БОСС.", 403);
+  const { clientId, clientSecret } = await getAvitoCredentials(sql);
+  if (!clientId || !clientSecret) throw httpError("Сначала укажите Client ID и Client Secret в настройках Авито-Трек.", 503);
+  let tokenResponse;
+  try {
+    tokenResponse = await fetch("https://api.avito.ru/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json" },
+      body: new URLSearchParams({ grant_type: "client_credentials", client_id: clientId, client_secret: clientSecret }),
+      signal: AbortSignal.timeout(15000)
+    });
+  } catch { throw httpError("Не удалось связаться с сервером авторизации Авито.", 502); }
+  if (!tokenResponse.ok) throw httpError("Авито отклонило авторизацию (HTTP " + tokenResponse.status + "). Проверьте ключи приложения.", 502);
+  let tokenData;
+  try { tokenData = await tokenResponse.json(); } catch { throw httpError("Авито вернул некорректный ответ авторизации.", 502); }
+  const accessToken = String(tokenData?.access_token || "");
+  if (!accessToken) throw httpError("Авито не вернул access_token.", 502);
+
+  const results = [];
+  const request = async (key, label, path, method = "GET", body = null, extraHeaders = {}) => {
+    try {
+      const response = await fetch("https://api.avito.ru" + path, {
+        method,
+        headers: { "Authorization": "Bearer " + accessToken, "Accept": "application/json", ...(body ? { "Content-Type": "application/json" } : {}), ...extraHeaders },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(15000)
+      });
+      const raw = await response.text();
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch {}
+      const message = data?.error?.message || data?.message || data?.error_description || "";
+      results.push({ key, label, ok: response.ok, http_status: response.status, message: String(message).slice(0, 180) });
+      return { ok: response.ok, status: response.status, data };
+    } catch (error) {
+      results.push({ key, label, ok: false, http_status: 0, message: error?.name === "TimeoutError" ? "Тайм-аут запроса" : "Сетевая ошибка" });
+      return { ok: false, status: 0, data: null };
+    }
+  };
+
+  const self = await request("user_info", "Информация о корпоративном аккаунте", "/core/v1/accounts/self");
+  const userId = self.ok ? String(self.data?.id || "") : "";
+  await request("account_hierarchy", "Статус в иерархии аккаунтов", "/checkAhUserV2");
+  const hierarchy = await request("account_hierarchy_info", "Информация об иерархии", "/getAhInfoV1");
+  if (hierarchy.ok) await request("hierarchy_employees", "Список сотрудников иерархии", "/getEmployeesV1");
+
+  const items = await request("items", "Список объявлений корпоративного аккаунта", "/core/v1/items?status=active&per_page=5&page=1");
+  if (items.ok && userId) {
+    const today = new Date();
+    const dateTo = today.toISOString().slice(0, 10);
+    const dateFrom = new Date(today.getTime() - 6 * 86400000).toISOString().slice(0, 10);
+    await request("calls_stats", "Агрегированная статистика звонков", "/core/v1/accounts/" + encodeURIComponent(userId) + "/calls/stats/", "POST", { dateFrom, dateTo });
+  } else {
+    results.push({ key: "calls_stats", label: "Агрегированная статистика звонков", ok: false, http_status: 0, message: "Нужен доступ к информации об аккаунте и объявлениям" });
+  }
+  const cpaFrom = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  await request("cpa_calls", "Детализация звонков CPA", "/cpa/v2/callsByTime", "POST", { dateTimeFrom: cpaFrom, limit: 1, offset: 0 }, { "X-Source": "LEGENDIZ-CRM" });
+  results.push({ key: "ads_api", label: "API Авито Реклама", ok: null, http_status: null, message: "Не проверен: для этого API нужен отдельный accountID рекламного кабинета; ID пользователя Avito вместо него использовать нельзя." });
+  return { ok: true, checked_at: new Date().toISOString(), account_id: userId || null, results, message: "Проверка завершена. Все запросы были только на чтение; настройки, объявления и привязки сотрудников не изменялись." };
+}
+
 export async function handler(event) {
   try {
     const method = String(event?.httpMethod || event?.requestContext?.http?.method || "").toUpperCase();
@@ -2380,6 +2442,7 @@ export async function handler(event) {
     const profile = await requireProfile(sql, user);
     if (input.op === "me") return response(200, { user: { id: user.id, email: profile.email }, profile: profileView(profile) }, event);
     if (input.op === "avito_connection_check") return response(200, await avitoApiConnectionCheck(sql, profile), event);
+    if (input.op === "avito_api_diagnostics") return response(200, await avitoApiDiagnostics(sql, profile), event);
     if (input.op === "avito_settings_get") return response(200, await avitoSettingsGet(sql, profile), event);
     if (input.op === "avito_settings_save") return response(200, await avitoSettingsSave(sql, profile, input), event);
     if (input.op === "avito_calltracking_check") return response(200, await avitoCallTrackingRun(sql, profile, input, "check"), event);
