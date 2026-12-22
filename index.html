@@ -896,8 +896,8 @@ function renderReports(){if(!$('reportContent'))return;const [from,to]=bounds(),
 
 
 async function runAvitoCallTracking(mode,range=null){
- const check=$('avitoCheckBtn'),sync=$('avitoSyncBtn'),history=$('avitoHistoryBtn');
- if(check)check.disabled=true;if(sync)sync.disabled=true;if(history)history.disabled=true;
+ const check=$('avitoCheckBtn'),sync=$('avitoSyncBtn'),history=$('avitoHistoryBtn'),diagnostics=$('avitoDiagnosticsBtn');
+ if(check)check.disabled=true;if(sync)sync.disabled=true;if(history)history.disabled=true;if(diagnostics)diagnostics.disabled=true;
  const active=mode==='check'?check:(range?history:sync),original=active?.textContent;
  if(active)active.textContent=mode==='check'?'Проверяем доступ…':'Подготавливаем импорт…';
  try{
@@ -927,7 +927,7 @@ async function runAvitoCallTracking(mode,range=null){
   if($('avitoHistoryProgress'))$('avitoHistoryProgress').textContent=e.message||'Импорт остановлен. Можно продолжить повторным нажатием.';
   alert(e.message||'Не удалось выполнить запрос к Avito.');
  }finally{
-  if(check)check.disabled=false;if(sync)sync.disabled=false;if(history)history.disabled=false;
+  if(check)check.disabled=false;if(sync)sync.disabled=false;if(history)history.disabled=false;if(diagnostics)diagnostics.disabled=false;
   if(active===history)active.textContent=avitoData.sync_progress?'Продолжить загрузку':'Загрузить историю';else if(active&&original)active.textContent=original;
  }
 }
