@@ -2125,13 +2125,35 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
 
   while (progress.range_index < progress.ranges.length && pagesBatch < maxPagesPerRun) {
     const range = progress.ranges[progress.range_index];
+    const lastRequestAt = Date.parse(state.last_calltracking_request_at || "");
+    const waitMs = Number.isFinite(lastRequestAt) ? Math.max(0, 12500 - (Date.now() - lastRequestAt)) : 0;
+    if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
+    const calls = await fetchPage(progress.offset, range);
+    const requestedAt = new Date().toISOString();
+    state = { ...state, last_calltracking_request_at: requestedAt, avito_account_id: accountId || state.avito_account_id || null };
+    await putDoc(sql, "avito_view_state", stateId, state);
+    pagesBatch++;
+    progress.pages_total++;
+    if (!calls.length) {
+      progress.range_index++;
+      progress.offset = 0;
+      state = { ...state, sync_progress: progress };
+      await putDoc(sql, "avito_view_state", stateId, state);
+      continue;
+    }
+
+    // Запрашиваем дневную статистику только по объявлениям из текущей страницы CallTracking.
+    // Это сокращает ответ и не требует угадывать категории или текущего владельца объявления.
     dayEmployeeMap.clear();
-    if (accountId) {
+    const itemIds = [...new Set(calls
+      .map(call => Number(call?.itemId ?? call?.item_id ?? 0))
+      .filter(id => Number.isSafeInteger(id) && id > 0))];
+    if (accountId && itemIds.length) {
       try {
         const statsResponse = await fetch("https://api.avito.ru/core/v1/accounts/" + encodeURIComponent(accountId) + "/calls/stats/", {
           method: "POST",
           headers: { "Authorization": "Bearer " + accessToken, "Content-Type": "application/json", "Accept": "application/json" },
-          body: JSON.stringify({ dateFrom: range.from.slice(0, 10), dateTo: range.to.slice(0, 10) }),
+          body: JSON.stringify({ dateFrom: range.from.slice(0, 10), dateTo: range.to.slice(0, 10), itemIds }),
           signal: AbortSignal.timeout(8000)
         });
         const statsRaw = await statsResponse.text();
@@ -2162,24 +2184,11 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
       } catch {
         statsError = "Не удалось получить дневную статистику сотрудников Avito. Звонки будут сохранены без автоматического ответственного до повторной синхронизации.";
       }
+    } else if (!accountId && !statsError) {
+      statsError = "Не удалось определить корпоративный аккаунт для статистики сотрудников Avito.";
     }
-
-    const lastRequestAt = Date.parse(state.last_calltracking_request_at || "");
-    const waitMs = Number.isFinite(lastRequestAt) ? Math.max(0, 12500 - (Date.now() - lastRequestAt)) : 0;
-    if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
-    const calls = await fetchPage(progress.offset, range);
-    if (calls.length && dayEmployeeMap.size === 0 && !statsError) statsError = "Для части периода Avito не вернул дневную статистику по сотрудникам. Такие звонки останутся нераспределёнными до повторной проверки.";
-    const requestedAt = new Date().toISOString();
-    state = { ...state, last_calltracking_request_at: requestedAt, avito_account_id: accountId || state.avito_account_id || null };
-    await putDoc(sql, "avito_view_state", stateId, state);
-    pagesBatch++;
-    progress.pages_total++;
-    if (!calls.length) {
-      progress.range_index++;
-      progress.offset = 0;
-      state = { ...state, sync_progress: progress };
-      await putDoc(sql, "avito_view_state", stateId, state);
-      continue;
+    if (calls.length && dayEmployeeMap.size === 0 && !statsError) {
+      statsError = "Для части периода Avito не вернул дневную статистику по сотрудникам. Такие звонки останутся нераспределёнными до повторной проверки.";
     }
 
     for (const item of calls) {
