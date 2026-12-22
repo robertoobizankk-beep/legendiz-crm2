@@ -1992,6 +1992,8 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
     throw httpError("Для исторической загрузки укажите обе даты: начало и конец периода.", 400);
   }
   if (mode === "check") {
+    const checkLockUntil = Date.parse(state.sync_lock_until || "");
+    if (Number.isFinite(checkLockUntil) && checkLockUntil > Date.now()) throw httpError("Синхронизация уже выполняется. Проверку можно запустить после её завершения.", 409);
     const checkRange = { from: new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString(), to: now.toISOString() };
     const lastRequestAt = Date.parse(state.last_calltracking_request_at || "");
     const waitMs = Number.isFinite(lastRequestAt) ? Math.max(0, 12500 - (Date.now() - lastRequestAt)) : 0;
