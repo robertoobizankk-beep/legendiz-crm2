@@ -2199,7 +2199,10 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
         ? String(manualAd.profile_id || "") : "";
       let ownerId = oldManual ? existing.owner_id : (resolvedOwnerId || existing?.owner_id || manualAdOwner || null);
       let assignmentSource = oldManual ? (existing.assignment_source || "manual") : (resolvedOwnerId ? "avito_stats_daily" : (manualAdOwner ? "manual_ad_mapping" : (existing?.assignment_source || null)));
-      if (resolvedOwnerId) mappingBatch++;
+      const assignmentConfidence = oldManual
+        ? (existing.assignment_confidence || "manual")
+        : (resolvedOwnerId ? "daily_stats" : (manualAdOwner ? "manual" : (existing.assignment_confidence || "unresolved")));
+      if (resolvedOwnerId && !oldManual) mappingBatch++;
       const record = {
         ...(existing || {}),
         id: callId, call_id: callId, phone, buyer_phone: phone,
@@ -2211,9 +2214,9 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
         waiting_duration: Number(item?.waitingDuration ?? item?.waiting_duration ?? 0),
         status: talkDuration > 0 ? "answered" : "missed",
         source: "avito_calltracking", owner_id: ownerId,
-        unassigned: !ownerId, avito_employee_id: resolvedEmployeeId,
+        unassigned: !ownerId, avito_employee_id: resolvedEmployeeId || existing?.avito_employee_id || null,
         assignment_source: assignmentSource,
-        assignment_confidence: resolvedEmployeeId && resolvedOwnerId ? "daily_stats" : (manualAdOwner ? "manual" : "unresolved"),
+        assignment_confidence: assignmentConfidence,
         account_id: null, imported_at: existing?.imported_at || now.toISOString(),
         updated_at: now.toISOString()
       };
