@@ -2039,6 +2039,12 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
   if (!Array.isArray(progress.ranges) || !progress.ranges.length) {
     throw httpError("Сохранённое задание синхронизации повреждено. Обратитесь к руководителю.", 500);
   }
+  const activeLockUntil = Date.parse(state.sync_lock_until || "");
+  if (Number.isFinite(activeLockUntil) && activeLockUntil > Date.now()) {
+    throw httpError("Синхронизация уже выполняется в другой вкладке. Подождите около 30 секунд и повторите.", 409);
+  }
+  state = { ...state, sync_lock_owner: profile.id, sync_lock_until: new Date(Date.now() + 35000).toISOString() };
+  await putDoc(sql, "avito_view_state", stateId, state);
 
   // Дневная статистика Avito содержит itemId + employeeId + date.
   // Именно она позволяет назначать старые звонки по владельцу объявления на дату звонка.
@@ -2178,7 +2184,7 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
   const complete = progress.range_index >= progress.ranges.length;
   if (complete) {
     const completedAt = new Date().toISOString();
-    const nextState = { ...state, id: stateId, updated_at: completedAt };
+    const nextState = { ...state, id: stateId, updated_at: completedAt, sync_lock_owner: null, sync_lock_until: null };
     delete nextState.sync_progress;
     if (Date.parse(progress.to) >= Date.now() - 24 * 60 * 60 * 1000) nextState.last_sync_at = completedAt;
     nextState.last_sync_from = progress.from;
@@ -2200,6 +2206,8 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
     };
   }
 
+  state = { ...state, sync_lock_owner: null, sync_lock_until: null };
+  await putDoc(sql, "avito_view_state", stateId, state);
   return {
     ok: true, connected: true, has_more: true, imported: importedBatch,
     imported_total: progress.imported_total, pages: progress.pages_total,
