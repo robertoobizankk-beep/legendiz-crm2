@@ -2272,7 +2272,7 @@ async function avitoApiDiagnostics(sql, profile) {
         method,
         headers: { "Authorization": "Bearer " + accessToken, "Accept": "application/json", ...(body ? { "Content-Type": "application/json" } : {}), ...extraHeaders },
         ...(body ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(15000)
+        signal: AbortSignal.timeout(20000)
       });
       const raw = await response.text();
       let data = null;
@@ -2286,25 +2286,129 @@ async function avitoApiDiagnostics(sql, profile) {
     }
   };
 
+  const now = new Date();
+  const dateTo = now.toISOString().slice(0, 10);
+  const dateFromDate = new Date(now.getTime() - 6 * 86400000);
+  const dateFrom = dateFromDate.toISOString().slice(0, 10);
+  const callDateFrom = new Date(now.getTime() - 7 * 86400000).toISOString();
   const self = await request("user_info", "Информация о корпоративном аккаунте", "/core/v1/accounts/self");
   const userId = self.ok ? String(self.data?.id || "") : "";
   await request("account_hierarchy", "Статус в иерархии аккаунтов", "/checkAhUserV2");
   const hierarchy = await request("account_hierarchy_info", "Информация об иерархии", "/getAhInfoV1");
-  if (hierarchy.ok) await request("hierarchy_employees", "Список сотрудников иерархии", "/getEmployeesV1");
+  const employeesResponse = hierarchy.ok
+    ? await request("hierarchy_employees", "Список сотрудников иерархии", "/getEmployeesV1")
+    : { ok: false, data: null };
+
+  const employeesRaw = employeesResponse.data?.employees
+    || employeesResponse.data?.result?.employees
+    || employeesResponse.data?.result
+    || employeesResponse.data;
+  const employees = Array.isArray(employeesRaw) ? employeesRaw : [];
+  const employeeMap = new Map();
+  for (const employee of employees) {
+    const id = String(employee?.employeeId ?? employee?.employee_id ?? employee?.id ?? "");
+    if (id) employeeMap.set(id, String(employee?.name || employee?.fullName || employee?.email || ("Сотрудник " + id)));
+  }
+  const employeeResult = results.find(item => item.key === "hierarchy_employees");
+  if (employeeResult?.ok) employeeResult.message = "Получено сотрудников: " + employees.length + (employees.length ? ". Список доступен для сопоставления." : ". Проверьте структуру ответа и доступ к иерархии.");
 
   const items = await request("items", "Список объявлений корпоративного аккаунта", "/core/v1/items?status=active&per_page=5&page=1");
-  if (items.ok && userId) {
-    const today = new Date();
-    const dateTo = today.toISOString().slice(0, 10);
-    const dateFrom = new Date(today.getTime() - 6 * 86400000).toISOString().slice(0, 10);
-    await request("calls_stats", "Агрегированная статистика звонков", "/core/v1/accounts/" + encodeURIComponent(userId) + "/calls/stats/", "POST", { dateFrom, dateTo });
-  } else {
-    results.push({ key: "calls_stats", label: "Агрегированная статистика звонков", ok: false, http_status: 0, message: "Нужен доступ к информации об аккаунте и объявлениям" });
+  const statsResponse = userId
+    ? await request("calls_stats", "Агрегированная статистика звонков по объявлениям и сотрудникам", "/core/v1/accounts/" + encodeURIComponent(userId) + "/calls/stats/", "POST", { dateFrom, dateTo })
+    : { ok: false, data: null };
+  if (!userId) results.push({ key: "calls_stats", label: "Агрегированная статистика звонков по объявлениям и сотрудникам", ok: false, http_status: 0, message: "Не удалось получить ID главного аккаунта." });
+
+  const callTrackingResponse = await request(
+    "calltracking_calls_sample",
+    "Примеры звонков CallTracking за 7 дней",
+    "/calltracking/v1/getCalls/",
+    "POST",
+    { dateTimeFrom: callDateFrom, dateTimeTo: now.toISOString(), limit: 100, offset: 0 }
+  );
+
+  // Статистика Авито агрегирована по дням, но содержит пару itemId + employeeId.
+  // Сопоставляем только однозначные пары и ничего не переназначаем в аккаунте.
+  const statsRaw = statsResponse.data?.result?.items
+    || statsResponse.data?.items
+    || statsResponse.data?.result
+    || [];
+  const statsItems = Array.isArray(statsRaw) ? statsRaw : [];
+  const itemEmployees = new Map();
+  for (const row of statsItems) {
+    const itemId = String(row?.itemId ?? row?.item_id ?? "");
+    const employeeId = String(row?.employeeId ?? row?.employee_id ?? "");
+    if (!itemId || !employeeId) continue;
+    if (!itemEmployees.has(itemId)) itemEmployees.set(itemId, new Set());
+    itemEmployees.get(itemId).add(employeeId);
   }
-  const cpaFrom = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+  const callRaw = callTrackingResponse.data?.calls
+    || callTrackingResponse.data?.result?.calls
+    || (Array.isArray(callTrackingResponse.data) ? callTrackingResponse.data : []);
+  const calls = Array.isArray(callRaw) ? callRaw : [];
+  const callTrackingError = callTrackingResponse.data?.error;
+  const callTrackingHasApiError = callTrackingError && (
+    (callTrackingError.code !== undefined && Number(callTrackingError.code) !== 0)
+    || (callTrackingError.message && String(callTrackingError.message).trim())
+  );
+  let withItemId = 0, mappedCalls = 0, noItemId = 0, noStatsMatch = 0, ambiguous = 0, employeeNotInHierarchy = 0;
+  const examples = [];
+  if (calls.length && !callTrackingHasApiError) {
+    for (const call of calls) {
+      const itemId = String(call?.itemId ?? call?.item_id ?? "");
+      if (!itemId) { noItemId++; continue; }
+      withItemId++;
+      const ids = itemEmployees.get(itemId);
+      if (!ids || !ids.size) { noStatsMatch++; continue; }
+      const positiveIds = [...ids].filter(id => id !== "0");
+      if (positiveIds.length !== 1 || ids.has("0")) { ambiguous++; continue; }
+      const employeeId = positiveIds[0];
+      mappedCalls++;
+      const employeeName = employeeMap.get(employeeId);
+      if (!employeeName) employeeNotInHierarchy++;
+      if (examples.length < 8 && !examples.some(example => example.item_id === itemId)) {
+        examples.push({ item_id: itemId, employee_id: employeeId, employee_name: employeeName || "Не найден в списке сотрудников" });
+      }
+    }
+  }
+  let linkOk = null;
+  let linkMessage = "";
+  if (!callTrackingResponse.ok || !statsResponse.ok) {
+    linkOk = false;
+    linkMessage = "Не удалось получить одновременно звонки CallTracking и статистику по сотрудникам. Сопоставление не подтверждено.";
+  } else if (callTrackingHasApiError) {
+    linkOk = false;
+    linkMessage = "CallTracking вернул ошибку API: " + String(callTrackingError?.message || "код " + callTrackingError?.code).slice(0, 150);
+  } else if (!calls.length) {
+    linkOk = null;
+    linkMessage = "API доступны, но за последние 7 дней не получено ни одного звонка. Проверить связь звонка с сотрудником пока невозможно.";
+  } else if (!statsItems.length) {
+    linkOk = false;
+    linkMessage = "Звонки получены (" + calls.length + "), но статистика не вернула пары itemId + employeeId.";
+  } else {
+    linkOk = mappedCalls > 0;
+    linkMessage = "Звонков в выборке: " + calls.length + "; с itemId: " + withItemId + "; однозначно сопоставлено сотруднику: " + mappedCalls + "; без itemId: " + noItemId + "; нет совпадения в статистике: " + noStatsMatch + "; неоднозначных: " + ambiguous + "; employeeId не найден в иерархии: " + employeeNotInHierarchy + ".";
+    if (examples.length) linkMessage += " Примеры itemId → сотрудник: " + examples.map(example => example.item_id + " → " + example.employee_name + " (ID " + example.employee_id + ")").join("; ") + ".";
+    if (!mappedCalls) linkMessage += " Автоматическое распределение пока нельзя включать.";
+  }
+  results.push({
+    key: "call_employee_link",
+    label: "Связка звонок → объявление → сотрудник",
+    ok: linkOk,
+    http_status: callTrackingResponse.status || statsResponse.status || null,
+    message: linkMessage
+  });
+
+  const cpaFrom = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
   await request("cpa_calls", "Детализация звонков CPA", "/cpa/v2/callsByTime", "POST", { dateTimeFrom: cpaFrom, limit: 1, offset: 0 }, { "X-Source": "LEGENDIZ-CRM" });
   results.push({ key: "ads_api", label: "API Авито Реклама", ok: null, http_status: null, message: "Не проверен: для этого API нужен отдельный accountID рекламного кабинета; ID пользователя Avito вместо него использовать нельзя." });
-  return { ok: true, checked_at: new Date().toISOString(), account_id: userId || null, results, message: "Проверка завершена. Все запросы были только на чтение; настройки, объявления и привязки сотрудников не изменялись." };
+  return {
+    ok: true,
+    checked_at: now.toISOString(),
+    account_id: userId || null,
+    results,
+    message: "Проверка завершена. Все запросы были только на чтение; объявления, привязки сотрудников и записи CRM не изменялись."
+  };
 }
 
 export async function handler(event) {
