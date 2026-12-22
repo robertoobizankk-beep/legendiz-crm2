@@ -1116,10 +1116,9 @@ async function avitoAll(sql,profile) {
  const ownAccounts=isLeader(profile)?accounts:accounts.filter(a=>a.owner_id===profile.id);
  const ownCalls=isLeader(profile)?calls:calls.filter(c=>c.owner_id===profile.id);
  const names=new Map(profiles.map(p=>[p.id,p.full_name||p.email||"Сотрудник"]));
- return {accounts:ownAccounts.map(a=>avitoAccountView(a,profiles)),calls:ownCalls.map(c=>({...c,owner_name:names.get(c.owner_id)||"Сотрудник"})).sort((a,b)=>String(b.occurred_at||"").localeCompare(String(a.occurred_at||""))),employees:isLeader(profile)?profiles.filter(p=>p.is_active!==false&&!["admin","boss"].includes(p.role)).map(p=>({id:p.id,name:p.full_name||p.email})):[],can_view_all:isLeader(profile),integration_ready:false,integration_message:"Для реального подключения требуется зарегистрированное приложение Авито и подтверждённые права API."};
+ return {accounts:ownAccounts.map(a=>avitoAccountView(a,profiles)),calls:ownCalls.map(c=>({...c,owner_name:names.get(c.owner_id)||"Сотрудник"})).sort((a,b)=>String(b.occurred_at||"").localeCompare(String(a.occurred_at||""))),employees:isLeader(profile)?profiles.filter(p=>p.is_active!==false).map(p=>({id:p.id,name:p.full_name||p.email,role:p.role})):[],can_view_all:isLeader(profile),integration_ready:false,integration_message:"Синхронизация звонков включается после подтверждения CallTracking API для каждого аккаунта."};
 }
 async function avitoAccountSave(sql,profile,input) {
- if(isLeader(profile))throw httpError("Личные подключения создают сотрудники из своих профилей CRM.",403);
  const label=String(input.label||"").trim().slice(0,100),username=String(input.username||"").trim().slice(0,160);
  if(!label)throw httpError("Укажите название аккаунта Авито.",400);
  const id=String(input.id||randomUUID()),existing=await getDoc(sql,"avito_accounts",id);
@@ -1134,6 +1133,33 @@ async function avitoAccountDisconnect(sql,profile,input) {
  if(!account)throw httpError("Аккаунт не найден.",404);
  await putDoc(sql,"avito_accounts",id,{...account,is_active:false,status:"disconnected",updated_at:new Date().toISOString()});
  return {ok:true};
+}
+
+async function avitoCallConvert(sql,profile,user,input) {
+ const callId=String(input.call_id||"");
+ if(!callId)throw httpError("Не указан звонок Avito.",400);
+ const call=await getDoc(sql,"avito_calls",callId);
+ if(!call)throw httpError("Звонок не найден.",404);
+ if(!isLeader(profile)&&call.owner_id!==profile.id)throw httpError("Нет доступа к этому звонку.",403);
+ if(call.lead_id||call.converted_at)throw httpError("По этому звонку заявка уже создана.",409);
+ const targetId=isLeader(profile)?String(input.owner_id||""):profile.id;
+ if(!targetId)throw httpError("Выберите ответственного сотрудника.",400);
+ const target=await getDoc(sql,"profiles",targetId);
+ if(!target||target.is_active===false||!["admin","boss","manager","sales","agent"].includes(target.role))throw httpError("Выберите действующего сотрудника.",400);
+ if(!isLeader(profile)&&targetId!==profile.id)throw httpError("Менеджер может назначать заявку только на себя.",403);
+ const destination=String(input.destination||"pipeline");
+ if(!["pipeline","rejected"].includes(destination))throw httpError("Неизвестное назначение заявки.",400);
+ const description=cleanComment(input.description||"");
+ if(!description)throw httpError("Добавьте краткое описание обращения.",400);
+ const phone=String(call.phone||"").trim();
+ if(!phone)throw httpError("В звонке отсутствует номер телефона.",400);
+ const now=new Date().toISOString(),leadId=randomUUID().replace(/-/g,"");
+ const stage=destination==="rejected"?"Отказ":"Заявка";
+ const lead={id:leadId,name:String(input.name||"Обращение с Avito").trim().slice(0,120)||"Обращение с Avito",phone,direction:String(input.direction||"Строительство"),stage,owner_id:targetId,created_by:user.id,source:"Avito",source_detail:"Avito CallTracking",avito_call_id:callId,avito_ad_id:call.ad_id||null,avito_ad_title:String(call.ad_title||"").slice(0,300),avito_ad_url:String(call.ad_url||call.ad_link||"").slice(0,1000),description,rejection_reason:destination==="rejected"?description:"",created_at:now,updated_at:now};
+ await setDocument(sql,profile,user,{op:"set",col:"leads",id:leadId,data:lead});
+ await putDoc(sql,"avito_calls",callId,{...call,lead_id:leadId,converted_at:now,converted_by:profile.id,conversion_destination:destination});
+ await addRecord(sql,"audit_log",{entity_type:"avito_call",entity_id:callId,entity_name:phone,action:"converted_to_lead",actor_id:profile.id,actor_role:profile.role,occurred_at:now,details:destination==="pipeline"?"Создан лид на этапе «Заявка»":"Создана запись в отказниках"});
+ return {ok:true,lead_id:leadId,destination,call_id:callId};
 }
 
 async function setDocument(sql, profile, user, input) {
@@ -1992,6 +2018,7 @@ export async function handler(event) {
     if (input.op === "ai_rejection_analysis") return response(200, await aiRejectionAnalysisOp(sql, profile, input), event);
     if (input.op === "journal") return response(200, await journalOp(sql, profile), event);
     if (input.op === "avito_all") return response(200, await avitoAll(sql, profile), event);
+    if (input.op === "avito_call_convert") return response(200, await avitoCallConvert(sql, profile, user, input), event);
     if (input.op === "avito_account_save") return response(200, await avitoAccountSave(sql, profile, input), event);
     if (input.op === "avito_account_disconnect") return response(200, await avitoAccountDisconnect(sql, profile, input), event);
     if (input.op === "lead_action") return response(200, await leadAction(sql, profile, input), event);
