@@ -960,10 +960,19 @@ async function saveAvitoEmployeeMapping(){
  const mappings=avitoEmployees.map(e=>({employee_id:e.employee_id,profile_id:$('avitoMap_'+e.employee_id)?.value||''}));
  const btn=$('avitoEmployeeMappingSaveBtn');if(btn)btn.disabled=true;
  try{
-  const result=await ydbCall({op:'avito_employee_map_save',mappings});
+  let result=await ydbCall({op:'avito_employee_map_save',mappings});
+  let reassigned=result.reassigned_count||0,loops=0;
+  while(result.remaining_count>0&&loops<20){
+   loops++;
+   if(btn)btn.textContent='Назначаем старые звонки…';
+   result=await ydbCall({op:'avito_employee_map_save',mappings});
+   reassigned+=result.reassigned_count||0;
+  }
   for(const e of avitoEmployees)e.crm_profile_id=$('avitoMap_'+e.employee_id)?.value||'';
-  if($('avitoHistoryProgress'))$('avitoHistoryProgress').textContent=result.message||'Сопоставление сохранено.';
-  alert(result.message||'Сопоставление сохранено.');
+  if($('avitoHistoryProgress'))$('avitoHistoryProgress').textContent=(result.message||'Сопоставление сохранено.')+' Всего автоматически распределено: '+reassigned+'.';
+  await loadAvito();
+  alert((result.message||'Сопоставление сохранено.')+' Всего автоматически распределено: '+reassigned+'.'+(result.remaining_count?' Остались звонки для продолжения: '+result.remaining_count+'.':''));
+
  }catch(e){alert(e.message||'Не удалось сохранить сопоставление.');}
  finally{if(btn)btn.disabled=false;}
 }
