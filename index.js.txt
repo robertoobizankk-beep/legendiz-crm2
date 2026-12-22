@@ -2075,7 +2075,7 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
   const crmEmployeeMap = state.employee_profile_map || {};
   const manualAdMap = state.item_owner_map_v2 || {};
   let importedBatch = 0, skippedBatch = 0, pagesBatch = 0, mappingBatch = 0;
-  const maxPagesPerRun = 2;
+  const maxPagesPerRun = 1;
 
   while (progress.range_index < progress.ranges.length && pagesBatch < maxPagesPerRun) {
     const range = progress.ranges[progress.range_index];
@@ -2086,7 +2086,7 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
           method: "POST",
           headers: { "Authorization": "Bearer " + accessToken, "Content-Type": "application/json", "Accept": "application/json" },
           body: JSON.stringify({ dateFrom: range.from.slice(0, 10), dateTo: range.to.slice(0, 10) }),
-          signal: AbortSignal.timeout(20000)
+          signal: AbortSignal.timeout(8000)
         });
         const statsRaw = await statsResponse.text();
         let statsData = null;
