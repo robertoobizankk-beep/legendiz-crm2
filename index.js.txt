@@ -2013,12 +2013,18 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
     throw httpError("Историческая загрузка уже выполняется. Нажмите «Продолжить загрузку», чтобы закончить текущий период.", 409);
   }
   if (!progress) {
+    const lastSyncMs = Date.parse(state.last_sync_at || "");
+    const incrementalFrom = Number.isFinite(lastSyncMs) ? new Date(lastSyncMs - 3 * 24 * 60 * 60 * 1000) : new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
     const requestedFrom = explicitFrom
       ? new Date(explicitFrom + "T00:00:00.000Z")
-      : new Date(state.last_sync_at || (now.getTime() - 30 * 24 * 60 * 60 * 1000));
-    const requestedTo = explicitTo ? new Date(explicitTo + "T23:59:59.999Z") : now;
-    if (!Number.isFinite(requestedFrom.getTime()) || !Number.isFinite(requestedTo.getTime()) || requestedFrom > requestedTo || requestedTo > now) {
-      throw httpError("Проверьте даты исторической загрузки. Конец периода не может быть в будущем.", 400);
+      : incrementalFrom;
+    const requestedToRaw = explicitTo ? new Date(explicitTo + "T23:59:59.999Z") : now;
+    if (explicitTo && explicitTo > now.toISOString().slice(0, 10)) {
+      throw httpError("Дата окончания не может быть в будущем.", 400);
+    }
+    const requestedTo = new Date(Math.min(requestedToRaw.getTime(), now.getTime()));
+    if (!Number.isFinite(requestedFrom.getTime()) || !Number.isFinite(requestedTo.getTime()) || requestedFrom > requestedTo) {
+      throw httpError("Проверьте даты исторической загрузки. Начало периода должно быть раньше окончания.", 400);
     }
     const ranges = [];
     let cursor = requestedFrom;
