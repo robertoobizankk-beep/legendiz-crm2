@@ -1135,6 +1135,22 @@ async function avitoAccountDisconnect(sql,profile,input) {
  return {ok:true};
 }
 
+async function avitoAccountDelete(sql,profile,input) {
+ const id=String(input.id||"");
+ if(!id)throw httpError("Не указан аккаунт.",400);
+ const account=await getDoc(sql,"avito_accounts",id);
+ if(!account)throw httpError("Аккаунт не найден.",404);
+ if(!isLeader(profile)&&account.owner_id!==profile.id)throw httpError("Можно удалить только свой аккаунт.",403);
+ const calls=await getCollection(sql,"avito_calls");
+ const linked=calls.filter(c=>c.account_id===id);
+ for(const call of linked){
+  await putDoc(sql,"avito_calls",call.id,{...call,account_id:null,account_deleted:true,account_label_snapshot:account.label||"Удалённый аккаунт"});
+ }
+ await deleteDoc(sql,"avito_accounts",id);
+ await addRecord(sql,"audit_log",{entity_type:"avito_account",entity_id:id,entity_name:account.label||"",action:"delete",actor_id:profile.id,actor_role:profile.role,occurred_at:new Date().toISOString(),details:linked.length?("Аккаунт удалён; история "+linked.length+" звонков сохранена."):"Тестовый аккаунт удалён."});
+ return {ok:true,preserved_calls:linked.length};
+}
+
 async function avitoCallConvert(sql,profile,user,input) {
  const callId=String(input.call_id||"");
  if(!callId)throw httpError("Не указан звонок Avito.",400);
@@ -2023,6 +2039,7 @@ export async function handler(event) {
     if (input.op === "avito_call_convert") return response(200, await avitoCallConvert(sql, profile, user, input), event);
     if (input.op === "avito_account_save") return response(200, await avitoAccountSave(sql, profile, input), event);
     if (input.op === "avito_account_disconnect") return response(200, await avitoAccountDisconnect(sql, profile, input), event);
+    if (input.op === "avito_account_delete") return response(200, await avitoAccountDelete(sql, profile, input), event);
     if (input.op === "lead_action") return response(200, await leadAction(sql, profile, input), event);
     if (input.op === "set") return response(200, await setDocument(sql, profile, user, input), event);
     if (input.op === "del") return response(200, await deleteDocument(sql, profile, user, input), event);
