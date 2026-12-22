@@ -1157,6 +1157,8 @@ async function avitoCallConvert(sql,profile,user,input) {
  const stage=destination==="rejected"?"Отказ":"Заявка";
  const lead={id:leadId,name:String(input.name||"Обращение с Avito").trim().slice(0,120)||"Обращение с Avito",phone,direction:String(input.direction||"Строительство"),stage,owner_id:targetId,created_by:user.id,source:"Avito",source_detail:"Avito CallTracking",avito_call_id:callId,avito_ad_id:call.ad_id||null,avito_ad_title:String(call.ad_title||"").slice(0,300),avito_ad_url:String(call.ad_url||call.ad_link||"").slice(0,1000),description,rejection_reason:destination==="rejected"?description:"",created_at:now,updated_at:now};
  await setDocument(sql,profile,user,{op:"set",col:"leads",id:leadId,data:lead});
+ await addRecord(sql,"lead_stage_history",{lead_id:leadId,lead_name:lead.name,stage_from:null,stage_to:stage,created_by:user.id,note:"Создано из звонка Avito"});
+ await logChange(sql,lead,user.id,"Создание заявки из Avito",description);
  await putDoc(sql,"avito_calls",callId,{...call,lead_id:leadId,converted_at:now,converted_by:profile.id,conversion_destination:destination});
  await addRecord(sql,"audit_log",{entity_type:"avito_call",entity_id:callId,entity_name:phone,action:"converted_to_lead",actor_id:profile.id,actor_role:profile.role,occurred_at:now,details:destination==="pipeline"?"Создан лид на этапе «Заявка»":"Создана запись в отказниках"});
  return {ok:true,lead_id:leadId,destination,call_id:callId};
