@@ -31,6 +31,7 @@ let driverPromise;
 const COLLECTIONS = [
   "leads", "team", "profiles", "activities", "lead_stage_history",
   "lead_change_history", "cfg", "auth_users", "sessions", "auth_attempts", "plans", "contests",
+  "tests", "test_attempts",
   "avito_accounts", "avito_calls", "avito_call_events", "avito_view_state",
   "audit_log", "automation_runs", "push_subscriptions", "push_delivery"
 ];
@@ -292,6 +293,11 @@ async function buildHandoff(sql, agentId, managerId, comment, previous) {
     history: [...(previous?.history || []), { at: now, by: agentId, text: "Передано менеджеру " + (manager.full_name || manager.email) }] };
 }
 
+function amountOfCommission(value) {
+  const raw = typeof value === "number" ? value : Number(String(value ?? "").replace(/[^\d.]/g, ""));
+  return Number.isFinite(raw) && raw > 0 ? Math.round(raw * 100) / 100 : 0;
+}
+
 async function leadAction(sql, profile, input) {
   const id = String(input.lead_id || "");
   const lead = id ? await getDoc(sql, "leads", id) : null;
@@ -311,7 +317,22 @@ async function leadAction(sql, profile, input) {
     if (to === "Встреча" && canEditLead(profile, lead) && !(lead.next_contact && lead.next_contact_time && lead.next_contact_comment)) {
       throw httpError("Для встречи укажите в карточке дату, время и комментарий.", 409);
     }
-    await save({ stage: to });
+    let commissionMeta = {};
+    if (to === "Сделка" && profile.role === "agent" && from !== "Сделка") {
+      const commission = amountOfCommission(input.commission_amount);
+      if (!commission) throw httpError("Укажите сумму комиссии агента перед переводом на этап «Сделка».", 400);
+      commissionMeta = { commission_amount: commission, commission_owner_id: profile.id, commission_recorded_at: now };
+    }
+    let managerPayoutMeta = {};
+    if (to === "Сделка" && isManagerRole(profile) && from !== "Сделка") {
+      const payout = amountOfCommission(input.manager_payout_amount);
+      if (!payout) throw httpError("Укажите сумму, которую менеджер получит по договору, перед переводом на этап «Сделка».", 400);
+      managerPayoutMeta = { manager_payout_amount: payout, manager_payout_owner_id: lead.deal_owner_id || lead.owner_id || profile.id, manager_payout_recorded_at: now };
+    }
+    const dealMeta = to === "Сделка" && !lead.deal_reached_at
+      ? { deal_reached_at: now, deal_owner_id: profile.role === "agent" ? profile.id : (lead.deal_owner_id || lead.owner_id || profile.id) }
+      : {};
+    await save({ stage: to, ...dealMeta, ...commissionMeta, ...managerPayoutMeta });
     await addRecord(sql, "lead_stage_history", { lead_id: id, lead_name: lead.name || "", stage_from: from, stage_to: to, created_by: profile.id, note: null });
     const kind = { "Звонок": "call", "Встреча": "meeting", "Консультация": "other", "Бронь": "booking", "Договор": "contract" }[to];
     // Движение назад считается исправлением и не увеличивает счётчики действий.
@@ -359,7 +380,8 @@ async function leadAction(sql, profile, input) {
     if (!BOSS_STAGES.includes(stage)) throw httpError("Недопустимый стартовый этап строительства.", 400);
     await save({ owner_id: targetId, in_construction: true, construction_stage: stage,
       construction_started_at: now, construction_transferred_at: now, construction_transferred_by: profile.id,
-      construction_sales_stage: lead.stage || "Сделка" });
+      construction_sales_stage: lead.stage || "Сделка",
+      deal_owner_id: lead.deal_owner_id || profile.id });
     await logChange(sql, lead, profile.id, "Передача в строительную воронку",
       `Передан ${target.full_name || target.email || "руководителю"} на этап «${stage}»`);
   } else if (input.action === "construction_move") {
@@ -387,12 +409,26 @@ async function leadAction(sql, profile, input) {
     if (!canEditLead(profile, lead)) throw httpError("Встречу назначает ответственный сотрудник или руководитель.", 403);
     const old = lead.meeting, cancelled = input.cancel === true;
     if (cancelled && (!old || old.cancelled)) throw httpError("Нет активной встречи.", 409);
+    const advance = input.advance_to_meeting === true;
+    const currentStage = STAGE_ALIASES[lead.stage] || lead.stage || "Заявка";
+    if (advance && currentStage !== "Звонок") throw httpError("Перевести на этап «Встреча» можно только лид со стадии «Звонок». Обновите карточку.", 409);
     const date = String(input.date || ""), time = String(input.time || ""), comment = cancelled ? "" : cleanComment(input.comment);
     if (!cancelled && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time) || !comment)) throw httpError("Укажите дату, время и цель встречи.", 400);
     const text = cancelled ? `Отменена встреча ${old.date} ${old.time}` : `${old && !old.cancelled ? `Было ${old.date} ${old.time} «${old.comment}», стало` : "Назначена"} ${date} ${time} «${comment}»`;
     const next = cancelled ? { ...old, cancelled: true } : { date, time, comment, cancelled: false };
-    await save({ meeting: { ...next, history: [...(old?.history || []), { at: now, by: profile.id, text }] } });
+    const changes = { meeting: { ...next, history: [...(old?.history || []), { at: now, by: profile.id, text }] } };
+    if (advance && !cancelled) {
+      changes.stage = "Встреча";
+      changes.next_contact = date;
+      changes.next_contact_time = time;
+      changes.next_contact_comment = comment;
+    }
+    await save(changes);
     await logChange(sql, lead, profile.id, "Встреча", text);
+    if (advance && !cancelled) {
+      await addRecord(sql, "lead_stage_history", { lead_id: id, lead_name: lead.name || "", stage_from: currentStage, stage_to: "Встреча", created_by: profile.id, note: text });
+      await addRecord(sql, "activities", { lead_id: id, kind: "meeting", note: `Назначена встреча ${date} ${time}: ${comment}`, occurred_at: now, created_by: profile.id });
+    }
   } else if (input.action === "assign") {
     if (!ownerOrAdmin) throw httpError("Передавать можно только свой лид.", 403);
     const direction = String(input.direction || "").trim();
@@ -930,7 +966,120 @@ async function analyticsOp(sql, profile, input) {
     const count = department => stats({ kind: "department", department }, start, end).contracts;
     return { month: start.slice(0, 7), managers: count("managers"), agents: count("agents") };
   });
-  return { managers: dept("managers"), agents: dept("agents"), all: dept("all"), trend, previous: [prevFrom, prevTo] };
+  const processingFor = roleIds => {
+    const allowed = new Set(profiles.filter(p=>roleIds.includes(p.role)).map(p=>p.id));
+    const ownerOf = l => l.deal_owner_id || (l.in_construction ? l.construction_transferred_by : l.owner_id) || l.owner_id;
+    const rows = leads.filter(l=>allowed.has(ownerOf(l)) && dayOf(l.created_at)>=from && dayOf(l.created_at)<=to).map(l=>{
+      const events=history.filter(h=>h.lead_id===l.id&&h.created_at&&Number.isFinite(Date.parse(h.created_at))).sort((a,b)=>Date.parse(a.created_at)-Date.parse(b.created_at));
+      const firstCall=events.find(h=>(STAGE_ALIASES[h.stage_to]||h.stage_to)==="Звонок");
+      const firstDeal=events.find(h=>(STAGE_ALIASES[h.stage_to]||h.stage_to)==="Сделка");
+      const mins=(a,b)=>a&&b&&Date.parse(b)>Date.parse(a)?(Date.parse(b)-Date.parse(a))/60000:null;
+      return {lead_id:l.id,owner_id:ownerOf(l),response:mins(l.created_at,firstCall?.created_at),to_deal:mins(l.created_at,firstDeal?.created_at)};
+    });
+    const avg=key=>{const a=rows.map(x=>x[key]).filter(Number.isFinite);return a.length?Math.round(a.reduce((s,v)=>s+v,0)/a.length):null};
+    return {average_first_contact_minutes:avg("response"),average_to_deal_minutes:avg("to_deal"),contacted:rows.filter(x=>x.response!==null).length,
+      not_contacted:rows.filter(x=>x.response===null&&leads.find(l=>l.id===x.lead_id)?.stage==="Заявка").length,
+      by_employee:profiles.filter(p=>allowed.has(p.id)&&p.is_active!==false).map(p=>{const a=rows.filter(x=>x.owner_id===p.id),v=a.map(x=>x.response).filter(Number.isFinite);return {name:p.full_name||p.email,leads:a.length,average_first_contact_minutes:v.length?Math.round(v.reduce((s,x)=>s+x,0)/v.length):null,contacted:v.length}})};
+  };
+  return { managers: dept("managers"), agents: dept("agents"), all: dept("all"), trend, previous: [prevFrom, prevTo],
+    processing:{managers:processingFor(["manager","sales"]),agents:processingFor(["agent"])} };
+}
+
+
+async function cashAnalyticsOp(sql, profile) {
+  const [leads, profiles, history] = await Promise.all(["leads", "profiles", "lead_stage_history"].map(c => getCollection(sql, c)));
+  const profileById = new Map(profiles.map(p => [p.id, p]));
+  const firstDealEvent = new Map();
+  for (const row of history) {
+    if ((STAGE_ALIASES[row.stage_to] || row.stage_to) !== "Сделка" || !row.lead_id) continue;
+    const at = row.created_at || row.changed_at || "";
+    const prior = firstDealEvent.get(row.lead_id);
+    if (!prior || (at && at < prior.at)) firstDealEvent.set(row.lead_id, { at, by: row.created_by || "" });
+  }
+  const activeDeals = leads.filter(l => l.is_archived !== true && l.is_deleted !== true &&
+    ((l.in_construction === true && ((STAGE_ALIASES[l.construction_sales_stage] || l.construction_sales_stage) === "Сделка" || !!l.deal_reached_at || firstDealEvent.has(l.id))) ||
+      (STAGE_ALIASES[l.stage] || l.stage) === "Сделка") && l.stage !== "Расторгнут");
+  const amountOf = value => {
+    if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, value);
+    const n = Number(String(value ?? "").replace(/\D/g, ""));
+    return Number.isFinite(n) ? Math.max(0, n) : 0;
+  };
+  const dealInfo = activeDeals.map(l => {
+    const event = firstDealEvent.get(l.id);
+    const eventOwner = event?.by && (isManagerRole(profileById.get(event.by)) || profileById.get(event.by)?.role === "agent") ? event.by : "";
+    const currentOwner = profileById.get(l.owner_id);
+    const ownerId = l.deal_owner_id || eventOwner ||
+      (currentOwner && (isManagerRole(currentOwner) || currentOwner.role === "agent") ? l.owner_id : l.construction_transferred_by || l.owner_id) || "";
+    const owner = profileById.get(ownerId);
+    const commissionOwnerId = l.commission_owner_id || (owner?.role === "agent" ? ownerId : "");
+    const commissionOwner = profileById.get(commissionOwnerId);
+    const at = l.deal_reached_at || event?.at || l.construction_transferred_at || l.updated_at || l.created_at || "";
+    const isAgentDeal = commissionOwner?.role === "agent" || owner?.role === "agent";
+    return {
+      id: l.id,
+      amount: isAgentDeal ? amountOf(l.commission_amount) : (l.manager_payout_amount !== undefined && l.manager_payout_amount !== null ? amountOf(l.manager_payout_amount) : amountOf(l.budget)),
+      owner_id: isAgentDeal ? (commissionOwnerId || ownerId) : ownerId,
+      owner_name: (isAgentDeal ? commissionOwner : owner)?.full_name || (isAgentDeal ? commissionOwner : owner)?.email || "Неизвестный сотрудник",
+      owner_role: isAgentDeal ? "agent" : (owner?.role || ""),
+      at,
+      in_construction: l.in_construction === true
+    };
+  });
+  const month = dayOf(new Date().toISOString()).slice(0, 7);
+  const sum = rows => rows.reduce((total, x) => total + x.amount, 0);
+  const own = dealInfo.filter(x => x.owner_id === profile.id);
+  const ownMonth = own.filter(x => dayOf(x.at).startsWith(month));
+  const result = { total: sum(own), month: sum(ownMonth), deal_count: own.length, deal_count_month: ownMonth.length };
+  if (isLeader(profile)) {
+    const managers = dealInfo.filter(x => x.owner_role !== "agent");
+    const agents = dealInfo.filter(x => x.owner_role === "agent");
+    const people = profiles.filter(p => p.is_active !== false && (isManagerRole(p) || p.role === "agent")).map(p => {
+      const rows = dealInfo.filter(x => x.owner_id === p.id);
+      return { id: p.id, name: p.full_name || p.email || "Сотрудник", role: p.role,
+        department: p.role === "agent" ? "Отдел Агентов" : "Отдел Менеджеров", total: sum(rows), deals: rows.length };
+    }).sort((a, b) => b.total - a.total);
+    return {
+      total: sum(dealInfo),
+      month: sum(dealInfo.filter(x => dayOf(x.at).startsWith(month))),
+      managers: sum(managers), agents: sum(agents),
+      managers_count: managers.length, agents_count: agents.length,
+      people, month_key: month
+    };
+  }
+  if (!isManagerRole(profile) && profile.role !== "agent") throw httpError("Общая касса доступна сотрудникам отдела менеджеров и отдела агентов, руководителю и БОССУ.", 403);
+  return { ...result, month_key: month };
+}
+
+
+function profileByRole(profiles,id){const p=profiles.find(x=>x.id===id);return p&&isManagerRole(p)?"Отдел Менеджеров":p?.role==="agent"?"Отдел Агентов":"Неизвестный отдел"}
+async function aiRejectionAnalysisOp(sql, profile, input) {
+  if (!isLeader(profile)) throw httpError("Анализ причин отказов доступен только руководителю и БОССУ.",403);
+  const apiKey=String(process.env.AI_API_KEY||"").trim(),folderId=String(process.env.AI_FOLDER_ID||"").trim();
+  if(!apiKey||!folderId) throw httpError("ИИ пока не подключён: задайте AI_API_KEY и AI_FOLDER_ID в настройках Cloud Function.",503);
+  const from=String(input.from||""),to=String(input.to||"");
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to)||from>to) throw httpError("Укажите корректный период аналитики.",400);
+  const [leads,profiles,history]=await Promise.all(["leads","profiles","lead_stage_history"].map(c=>getCollection(sql,c)));
+  const names=new Map(profiles.map(p=>[p.id,p.full_name||p.email||"Сотрудник"]));
+  const rejected=leads.filter(l=>l.is_archived!==true&&l.rejection_reason&&dayOf(l.rejected_at||history.filter(h=>h.lead_id===l.id&&h.stage_to==="Отказ").map(h=>h.created_at).sort()[0]||l.updated_at)>=from&&dayOf(l.rejected_at||history.filter(h=>h.lead_id===l.id&&h.stage_to==="Отказ").map(h=>h.created_at).sort()[0]||l.updated_at)<=to)
+    .slice(0,250).map(l=>({reason:String(l.rejection_reason).slice(0,700),direction:String(l.direction||""),stage_before:String(history.filter(h=>h.lead_id===l.id&&h.stage_to==="Отказ").sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))[0]?.stage_from||""),department:profileByRole(profiles,l.owner_id),owner:names.get(l.owner_id)||"Неизвестно"}));
+  if(!rejected.length)return {ok:true,answer:"За выбранный период нет отказов с заполненной причиной. Для достоверного анализа менеджерам нужно фиксировать причину при переводе лида в отказ.",count:0,period:{from,to}};
+  const endpoint=String(process.env.AI_API_URL||"https://ai.api.cloud.yandex.net/v1/chat/completions").trim();
+  let parsedUrl;try{parsedUrl=new URL(endpoint)}catch{throw httpError("Некорректный AI_API_URL.",503)}
+  if(parsedUrl.protocol!=="https:")throw httpError("AI_API_URL должен использовать HTTPS.",503);
+  const modelName=String(process.env.AI_MODEL||"yandexgpt-5.1").trim(),model=modelName.startsWith("gpt://")?modelName:`gpt://${folderId}/${modelName}`;
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),25000);
+  try{
+    const response=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Api-Key "+apiKey,"OpenAI-Project":folderId},
+      body:JSON.stringify({model,temperature:0.2,messages:[
+        {role:"system",content:"Ты аналитик причин отказов строительной компании LEGENDIZ. Анализируй только реальные причины из массива. Сгруппируй похожие формулировки, укажи количество и долю, отдели факты от гипотез. Не приписывай сотрудникам вину без подтверждения. Выдели причины, на которые компания может повлиять, и дай конкретные рекомендации. Если данных мало или причины расплывчаты, прямо скажи об этом. Ответ на русском."},
+        {role:"user",content:"Период: "+from+" — "+to+". Количество записей: "+rejected.length+". Причины отказов: "+JSON.stringify(rejected)}
+      ]}),signal:controller.signal});
+    if(!response.ok)throw httpError("ИИ-провайдер вернул ошибку ("+response.status+").",502);
+    const data=await response.json(),answer=data?.choices?.[0]?.message?.content;
+    if(typeof answer!=="string"||!answer.trim())throw httpError("ИИ вернул пустой ответ.",502);
+    return {ok:true,answer:answer.trim().slice(0,16000),count:rejected.length,period:{from,to}};
+  }catch(error){if(error?.statusCode)throw error;if(error?.name==="AbortError")throw httpError("ИИ не ответил за 25 секунд.",504);throw httpError("Не удалось связаться с ИИ-провайдером.",502)}
+  finally{clearTimeout(timeout)}
 }
 
 async function journalOp(sql, profile) {
@@ -963,14 +1112,14 @@ function avitoAccountView(account, profiles) {
  return {id:account.id,owner_id:account.owner_id,owner_name:owner?.full_name||owner?.email||"Сотрудник",label:account.label||"Аккаунт Авито",username:account.username||"",status:account.status||"not_connected",is_active:account.is_active!==false,created_at:account.created_at||null,updated_at:account.updated_at||null,last_sync_at:account.last_sync_at||null,last_error:account.last_error||""};
 }
 async function avitoAll(sql,profile) {
- const [accounts,calls,profiles]=await Promise.all([getCollection(sql,"avito_accounts"),getCollection(sql,"avito_calls"),getCollection(sql,"profiles")]);
+ const [accounts,calls,profiles,state]=await Promise.all([getCollection(sql,"avito_accounts"),getCollection(sql,"avito_calls"),getCollection(sql,"profiles"),getDoc(sql,"avito_view_state","corporate_calltracking")]);
  const ownAccounts=isLeader(profile)?accounts:accounts.filter(a=>a.owner_id===profile.id);
  const ownCalls=isLeader(profile)?calls:calls.filter(c=>c.owner_id===profile.id);
  const names=new Map(profiles.map(p=>[p.id,p.full_name||p.email||"Сотрудник"]));
- return {accounts:ownAccounts.map(a=>avitoAccountView(a,profiles)),calls:ownCalls.map(c=>({...c,owner_name:names.get(c.owner_id)||"Сотрудник"})).sort((a,b)=>String(b.occurred_at||"").localeCompare(String(a.occurred_at||""))),employees:isLeader(profile)?profiles.filter(p=>p.is_active!==false&&!["admin","boss"].includes(p.role)).map(p=>({id:p.id,name:p.full_name||p.email})):[],can_view_all:isLeader(profile),integration_ready:false,integration_message:"Для реального подключения требуется зарегистрированное приложение Авито и подтверждённые права API."};
+ const ready=!!state?.last_sync_at;
+ return {accounts:ownAccounts.map(a=>avitoAccountView(a,profiles)),calls:ownCalls.map(c=>({...c,owner_name:names.get(c.owner_id)||"Нераспределённый звонок"})).sort((a,b)=>String(b.occurred_at||"").localeCompare(String(a.occurred_at||""))),employees:isLeader(profile)?profiles.filter(p=>p.is_active!==false).map(p=>({id:p.id,name:p.full_name||p.email,role:p.role})):[],can_view_all:isLeader(profile),integration_ready:ready,last_sync_at:state?.last_sync_at||null,integration_message:ready?"Последняя синхронизация: "+new Date(state.last_sync_at).toLocaleString("ru-RU"):"Корпоративный CallTracking ещё не синхронизирован. Нажмите «Проверить API», затем «Синхронизировать звонки»."};
 }
 async function avitoAccountSave(sql,profile,input) {
- if(isLeader(profile))throw httpError("Личные подключения создают сотрудники из своих профилей CRM.",403);
  const label=String(input.label||"").trim().slice(0,100),username=String(input.username||"").trim().slice(0,160);
  if(!label)throw httpError("Укажите название аккаунта Авито.",400);
  const id=String(input.id||randomUUID()),existing=await getDoc(sql,"avito_accounts",id);
@@ -985,6 +1134,69 @@ async function avitoAccountDisconnect(sql,profile,input) {
  if(!account)throw httpError("Аккаунт не найден.",404);
  await putDoc(sql,"avito_accounts",id,{...account,is_active:false,status:"disconnected",updated_at:new Date().toISOString()});
  return {ok:true};
+}
+
+async function avitoAccountDelete(sql,profile,input) {
+ const id=String(input.id||"");
+ if(!id)throw httpError("Не указан аккаунт.",400);
+ const account=await getDoc(sql,"avito_accounts",id);
+ if(!account)throw httpError("Аккаунт не найден.",404);
+ if(!isLeader(profile)&&account.owner_id!==profile.id)throw httpError("Можно удалить только свой аккаунт.",403);
+ const calls=await getCollection(sql,"avito_calls");
+ const linked=calls.filter(c=>c.account_id===id);
+ for(const call of linked){
+  await putDoc(sql,"avito_calls",call.id,{...call,account_id:null,account_deleted:true,account_label_snapshot:account.label||"Удалённый аккаунт"});
+ }
+ await deleteDoc(sql,"avito_accounts",id);
+ await addRecord(sql,"audit_log",{entity_type:"avito_account",entity_id:id,entity_name:account.label||"",action:"delete",actor_id:profile.id,actor_role:profile.role,occurred_at:new Date().toISOString(),details:linked.length?("Аккаунт удалён; история "+linked.length+" звонков сохранена."):"Тестовый аккаунт удалён."});
+ return {ok:true,preserved_calls:linked.length};
+}
+
+async function avitoCallAssign(sql,profile,input) {
+ if(!isLeader(profile))throw httpError("Назначать звонки может только руководитель или БОСС.",403);
+ const id=String(input.call_id||""),ownerId=String(input.owner_id||"");
+ const call=await getDoc(sql,"avito_calls",id);
+ if(!call)throw httpError("Звонок не найден.",404);
+ const employee=await getDoc(sql,"profiles",ownerId);
+ if(!employee||employee.is_active===false||!["manager","sales","agent","boss","admin"].includes(employee.role))throw httpError("Выберите действующего сотрудника.",400);
+ const now=new Date().toISOString();
+ await putDoc(sql,"avito_calls",id,{...call,owner_id:ownerId,unassigned:false,assigned_by:profile.id,assigned_at:now});
+ if(call.ad_id){
+  const state=await getDoc(sql,"avito_view_state","corporate_calltracking")||{id:"corporate_calltracking"};
+  const map={...(state.item_owner_map||{}),[String(call.ad_id)]:ownerId};
+  await putDoc(sql,"avito_view_state","corporate_calltracking",{...state,item_owner_map:map,updated_at:now});
+ }
+ await addRecord(sql,"audit_log",{entity_type:"avito_call",entity_id:id,action:"assign",actor_id:profile.id,actor_role:profile.role,occurred_at:now,details:"Звонок назначен сотруднику "+(employee.full_name||employee.email||ownerId)+(call.ad_id?" с сохранением привязки объявления №"+call.ad_id:"")});
+ return {ok:true,owner_id:ownerId,ad_mapping_saved:!!call.ad_id};
+}
+
+async function avitoCallConvert(sql,profile,user,input) {
+ const callId=String(input.call_id||"");
+ if(!callId)throw httpError("Не указан звонок Avito.",400);
+ const call=await getDoc(sql,"avito_calls",callId);
+ if(!call)throw httpError("Звонок не найден.",404);
+ if(!isLeader(profile)&&call.owner_id!==profile.id)throw httpError("Нет доступа к этому звонку.",403);
+ if(call.lead_id||call.converted_at)throw httpError("По этому звонку заявка уже создана.",409);
+ const targetId=isLeader(profile)?String(input.owner_id||""):profile.id;
+ if(!targetId)throw httpError("Выберите ответственного сотрудника.",400);
+ const target=await getDoc(sql,"profiles",targetId);
+ if(!target||target.is_active===false||!["admin","boss","manager","sales","agent"].includes(target.role))throw httpError("Выберите действующего сотрудника.",400);
+ if(!isLeader(profile)&&targetId!==profile.id)throw httpError("Менеджер может назначать заявку только на себя.",403);
+ const destination=String(input.destination||"pipeline");
+ if(!["pipeline","rejected"].includes(destination))throw httpError("Неизвестное назначение заявки.",400);
+ const description=cleanComment(input.description||"");
+ if(!description)throw httpError("Добавьте краткое описание обращения.",400);
+ const phone=String(call.phone||"").trim();
+ if(!phone)throw httpError("В звонке отсутствует номер телефона.",400);
+ const now=new Date().toISOString(),leadId=randomUUID().replace(/-/g,"");
+ const stage=destination==="rejected"?"Отказ":"Заявка";
+ const lead={id:leadId,name:String(input.name||"Обращение с Avito").trim().slice(0,120)||"Обращение с Avito",phone,direction:String(input.direction||"Строительство"),stage,owner_id:targetId,created_by:user.id,source:"Avito",source_detail:"Avito CallTracking",avito_call_id:callId,avito_ad_id:call.ad_id||null,avito_ad_title:String(call.ad_title||"").slice(0,300),avito_ad_url:String(call.ad_url||call.ad_link||"").slice(0,1000),description,rejection_reason:destination==="rejected"?description:"",created_at:now,updated_at:now};
+ await setDocument(sql,profile,user,{op:"set",col:"leads",id:leadId,data:lead});
+ await addRecord(sql,"lead_stage_history",{lead_id:leadId,lead_name:lead.name,stage_from:null,stage_to:stage,created_by:user.id,note:"Создано из звонка Avito"});
+ await logChange(sql,lead,user.id,"Создание заявки из Avito",description);
+ await putDoc(sql,"avito_calls",callId,{...call,lead_id:leadId,converted_at:now,converted_by:profile.id,conversion_destination:destination});
+ await addRecord(sql,"audit_log",{entity_type:"avito_call",entity_id:callId,entity_name:phone,action:"converted_to_lead",actor_id:profile.id,actor_role:profile.role,occurred_at:now,details:destination==="pipeline"?"Создан лид на этапе «Заявка»":"Создана запись в отказниках"});
+ return {ok:true,lead_id:leadId,destination,call_id:callId};
 }
 
 async function setDocument(sql, profile, user, input) {
@@ -1014,6 +1226,28 @@ async function setDocument(sql, profile, user, input) {
     if (old?.agent_requests) data.agent_requests = old.agent_requests;
     if (old?.commercial_handoff) data.commercial_handoff = old.commercial_handoff;
     if (data.stage && data.stage !== old?.stage && !ALL_STAGES.has(data.stage)) throw httpError("Недопустимый этап.");
+    if (data.stage === "Сделка" && old?.stage !== "Сделка") {
+      if (isManagerRole(profile)) {
+        const payout = amountOfCommission(data.manager_payout_amount);
+        if (!payout) throw httpError("Укажите сумму, которую менеджер получит по договору, перед переводом на этап «Сделка».", 400);
+        data.manager_payout_amount = payout;
+        data.manager_payout_owner_id = old?.deal_owner_id || old?.owner_id || profile.id;
+        data.manager_payout_recorded_at = new Date().toISOString();
+      }
+      if (!old?.deal_reached_at) {
+        data.deal_reached_at = new Date().toISOString();
+        data.deal_owner_id = old?.deal_owner_id || old?.owner_id || profile.id;
+      }
+    }
+    if (old?.deal_reached_at) {
+      data.deal_reached_at = old.deal_reached_at;
+      data.deal_owner_id = old.deal_owner_id || data.deal_owner_id || old.owner_id;
+    }
+    if (old?.manager_payout_amount !== undefined && data.manager_payout_amount === undefined) {
+      data.manager_payout_amount = old.manager_payout_amount;
+      data.manager_payout_owner_id = old.manager_payout_owner_id || old.deal_owner_id || old.owner_id;
+      data.manager_payout_recorded_at = old.manager_payout_recorded_at || null;
+    }
     for (const [field, pattern] of [["next_contact", /^\d{4}-\d{2}-\d{2}$/], ["next_contact_time", /^\d{2}:\d{2}(:\d{2})?$/]]) {
       if (data[field] && data[field] !== old?.[field] && !pattern.test(data[field])) throw httpError("Некорректная дата или время касания.");
     }
@@ -1660,6 +1894,430 @@ async function deliverOverduePushes(sql) {
 }
 
 
+
+function avitoEncryptionKey() {
+  const master = String(process.env.AVITO_CONFIG_ENCRYPTION_KEY || "");
+  if (master.length < 32) throw httpError("Для защищённого хранения ключей Авито задайте в Cloud Function переменную AVITO_CONFIG_ENCRYPTION_KEY (не менее 32 символов).", 503);
+  return createHash("sha256").update(master).digest();
+}
+
+function encryptAvitoSecret(value) {
+  const key = avitoEncryptionKey();
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(String(value), "utf8"), cipher.final()]);
+  return { version: 1, iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: encrypted.toString("base64") };
+}
+
+function decryptAvitoSecret(payload) {
+  if (!payload || payload.version !== 1) return "";
+  const decipher = createDecipheriv("aes-256-gcm", avitoEncryptionKey(), Buffer.from(payload.iv, "base64"));
+  decipher.setAuthTag(Buffer.from(payload.tag, "base64"));
+  return Buffer.concat([decipher.update(Buffer.from(payload.data, "base64")), decipher.final()]).toString("utf8");
+}
+
+async function getAvitoCredentials(sql) {
+  const saved = await getDoc(sql, "avito_view_state", "avito_credentials");
+  if (saved?.client_id_encrypted && saved?.client_secret_encrypted) {
+    try {
+      return { clientId: decryptAvitoSecret(saved.client_id_encrypted), clientSecret: decryptAvitoSecret(saved.client_secret_encrypted), source: "crm" };
+    } catch (error) {
+      console.error("Avito credentials decryption failed:", error?.message || error);
+      throw httpError("Не удалось расшифровать сохранённые ключи Авито. Проверьте AVITO_CONFIG_ENCRYPTION_KEY.", 503);
+    }
+  }
+  return {
+    clientId: String(process.env.AVITO_CLIENT_ID || "").trim(),
+    clientSecret: String(process.env.AVITO_CLIENT_SECRET || "").trim(),
+    source: "environment"
+  };
+}
+
+async function avitoSettingsGet(sql, profile) {
+  if (!isLeader(profile)) throw httpError("Настройки Авито доступны только руководителю и БОССу.", 403);
+  const saved = await getDoc(sql, "avito_view_state", "avito_credentials");
+  const envReady = Boolean(process.env.AVITO_CLIENT_ID && process.env.AVITO_CLIENT_SECRET);
+  return {
+    ok: true,
+    configured: Boolean(saved?.client_id_encrypted && saved?.client_secret_encrypted) || envReady,
+    source: saved?.client_id_encrypted ? "crm" : (envReady ? "environment" : "none"),
+    client_id_hint: saved?.client_id_hint || (envReady ? String(process.env.AVITO_CLIENT_ID).slice(0, 4) + "••••" : ""),
+    updated_at: saved?.updated_at || null,
+    encryption_ready: String(process.env.AVITO_CONFIG_ENCRYPTION_KEY || "").length >= 32
+  };
+}
+
+async function avitoSettingsSave(sql, profile, input) {
+  if (!isLeader(profile)) throw httpError("Настройки Авито доступны только руководителю и БОССу.", 403);
+  const clientId = String(input.client_id || "").trim();
+  const clientSecret = String(input.client_secret || "").trim();
+  if (!clientId || !clientSecret) throw httpError("Заполните Client ID и Client Secret. Для сохранения нужно указать оба значения.", 400);
+  if (clientId.length > 500 || clientSecret.length > 2000) throw httpError("Проверьте длину ключей Авито.", 400);
+  const encryptedId = encryptAvitoSecret(clientId);
+  const encryptedSecret = encryptAvitoSecret(clientSecret);
+  const now = new Date().toISOString();
+  await putDoc(sql, "avito_view_state", "avito_credentials", {
+    id: "avito_credentials",
+    client_id_encrypted: encryptedId,
+    client_secret_encrypted: encryptedSecret,
+    client_id_hint: clientId.slice(0, 4) + "••••",
+    updated_at: now,
+    updated_by: profile.id
+  });
+  await addRecord(sql, "audit_log", {
+    entity_type: "avito_credentials",
+    entity_id: "avito_credentials",
+    action: "credentials_updated",
+    actor_id: profile.id,
+    actor_role: profile.role,
+    occurred_at: now,
+    details: "Обновлены корпоративные ключи Avito; значения в журнал не записываются."
+  });
+  return { ok: true, configured: true, client_id_hint: clientId.slice(0, 4) + "••••", updated_at: now, message: "Ключи Авито сохранены в CRM в зашифрованном виде." };
+}
+
+async function avitoCallTrackingRun(sql, profile, input, mode) {
+  if (!isLeader(profile)) throw httpError("Подключать и синхронизировать корпоративный Avito может только руководитель или БОСС.", 403);
+
+  const { clientId, clientSecret } = await getAvitoCredentials(sql);
+  if (!clientId || !clientSecret) throw httpError("Сначала укажите Client ID и Client Secret в настройках Авито-Трек.", 503);
+
+  const describeAvitoError = value => {
+    if (value == null || value === "") return "";
+    if (typeof value === "string") return value.trim();
+    if (typeof value === "number" || typeof value === "boolean") return String(value);
+    if (typeof value === "object") {
+      const direct = value.message || value.description || value.detail || value.error_description || value.title;
+      if (direct) return describeAvitoError(direct);
+      if (value.code !== undefined && Number(value.code) !== 0) return "код " + String(value.code);
+      try { return JSON.stringify(value); } catch { return "неизвестная ошибка API"; }
+    }
+    return String(value);
+  };
+
+  let tokenResponse;
+  try {
+    tokenResponse = await fetch("https://api.avito.ru/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json" },
+      body: new URLSearchParams({
+        grant_type: "client_credentials",
+        client_id: clientId,
+        client_secret: clientSecret
+      }),
+      signal: AbortSignal.timeout(15000)
+    });
+  } catch (error) {
+    throw httpError("Не удалось связаться с сервером авторизации Авито: " + (error?.name === "TimeoutError" ? "истекло время ожидания." : "проверьте сетевой доступ Cloud Function."), 502);
+  }
+
+  const tokenRaw = await tokenResponse.text();
+  const tokenContentType = String(tokenResponse.headers.get("content-type") || "не указан");
+  let tokenData = null;
+  let tokenJsonError = "";
+  try { tokenData = tokenRaw ? JSON.parse(tokenRaw) : null; }
+  catch (error) { tokenJsonError = String(error?.message || "ошибка разбора JSON"); }
+
+  if (!tokenResponse.ok) {
+    const detail = describeAvitoError(tokenData?.error || tokenData?.message || tokenData);
+    throw httpError(
+      "Авторизация Авито отклонена (HTTP " + tokenResponse.status + ", Content-Type: " + tokenContentType + ")." +
+      (detail ? " Причина: " + detail.slice(0, 240) : " Проверьте Client ID, Client Secret и тип ключей приложения."),
+      502
+    );
+  }
+
+  const accessToken = String(tokenData?.access_token || "");
+  if (!accessToken) {
+    const responseKeys = tokenData && typeof tokenData === "object" && !Array.isArray(tokenData)
+      ? Object.keys(tokenData).filter(key => !/token|secret|password|key|auth/i.test(key)).join(", ")
+      : "";
+    const safeError = String(tokenData?.error || "").slice(0, 160);
+    const safeDescription = String(tokenData?.error_description || tokenData?.message || "").slice(0, 240);
+    const safeBody = !tokenData
+      ? tokenRaw.replace(/<[^>]*>/g, " ").replace(/\\s+/g, " ").trim().slice(0, 180)
+      : "";
+    const details = [
+      "HTTP 200",
+      "Content-Type: " + tokenContentType,
+      tokenRaw ? "Размер ответа: " + tokenRaw.length + " байт" : "Тело ответа пустое",
+      responseKeys ? "Поля ответа: " + responseKeys : "",
+      safeError ? "Код ошибки Авито: " + safeError : "",
+      safeDescription ? "Описание ошибки Авито: " + safeDescription : "",
+      tokenJsonError ? "Ответ не является JSON: " + tokenJsonError : "",
+      safeBody ? "Начало ответа (без HTML-разметки): " + safeBody : ""
+    ].filter(Boolean).join("; ");
+    throw httpError(
+      "Avito вернул успешный HTTP-статус, но тело ответа не содержит access_token. " +
+      details +
+      ". Проверьте, что AVITO_CLIENT_ID и AVITO_CLIENT_SECRET относятся к API Авито для бизнеса (client_credentials), а не к другому продукту или приложению.",
+      502
+    );
+  }
+
+  const stateId = "corporate_calltracking";
+  const state = await getDoc(sql, "avito_view_state", stateId) || {};
+  const now = new Date();
+  const checkFrom = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  const requestedFrom = mode === "check"
+    ? checkFrom
+    : new Date(state.last_sync_at || (now.getTime() - 30 * 24 * 60 * 60 * 1000));
+  if (!Number.isFinite(requestedFrom.getTime())) {
+    throw httpError("В CRM сохранена некорректная дата последней синхронизации Avito. Проверьте состояние интеграции.", 500);
+  }
+
+  const ranges = [];
+  let cursor = requestedFrom;
+  // Avito ограничивает один временной диапазон тремя месяцами.
+  // Длинный перерыв синхронизируем отдельными окнами, не теряя историю.
+  while (cursor < now) {
+    const rangeEnd = new Date(Math.min(cursor.getTime() + 89 * 24 * 60 * 60 * 1000, now.getTime()));
+    ranges.push({ from: cursor.toISOString(), to: rangeEnd.toISOString() });
+    cursor = rangeEnd;
+    if (ranges.length > 40) {
+      throw httpError("Период с последней синхронизации слишком большой. Разделите восстановление истории на несколько запусков.", 400);
+    }
+  }
+  if (!ranges.length) ranges.push({ from: requestedFrom.toISOString(), to: now.toISOString() });
+
+  const fetchPage = async (offset, range) => {
+    let apiResponse;
+    try {
+      apiResponse = await fetch("https://api.avito.ru/calltracking/v1/getCalls/", {
+        method: "POST",
+        headers: {
+          "Authorization": "Bearer " + accessToken,
+          "Content-Type": "application/json",
+          "Accept": "application/json"
+        },
+        body: JSON.stringify({
+          dateTimeFrom: range.from,
+          dateTimeTo: range.to,
+          limit: 100,
+          offset
+        }),
+        signal: AbortSignal.timeout(20000)
+      });
+    } catch (error) {
+      throw httpError("Не удалось обратиться к CallTracking API Авито: " + (error?.name === "TimeoutError" ? "истекло время ожидания." : "ошибка сетевого соединения."), 502);
+    }
+
+    const raw = await apiResponse.text();
+    let payload = {};
+    try { payload = raw ? JSON.parse(raw) : {}; } catch {
+      if (apiResponse.ok) throw httpError("CallTracking API вернул не JSON. Проверьте формат ответа Avito.", 502);
+    }
+
+    if (!apiResponse.ok) {
+      const detail = describeAvitoError(payload?.error || payload?.message || payload);
+      throw httpError(
+        "CallTracking API вернул HTTP " + apiResponse.status + "." +
+        (detail ? " Причина: " + detail.slice(0, 240) : " Проверьте права приложения на CallTracking."),
+        apiResponse.status === 401 || apiResponse.status === 403 ? 502 : 503
+      );
+    }
+
+    // В успешном ответе Avito поле error обязательно и имеет вид {code:0,message:""}.
+    // Ошибкой считается только ненулевой code или непустое сообщение.
+    const apiError = payload?.error;
+    if (apiError && typeof apiError === "object") {
+      const errorCode = apiError.code;
+      const errorMessage = describeAvitoError(apiError.message);
+      const hasApiError = errorCode !== undefined
+        ? Number(errorCode) !== 0
+        : Boolean(errorMessage);
+      if (hasApiError) {
+        throw httpError("CallTracking API: " + (errorMessage || describeAvitoError(apiError)).slice(0, 240), 502);
+      }
+    } else if (apiError) {
+      throw httpError("CallTracking API: " + describeAvitoError(apiError).slice(0, 240), 502);
+    }
+
+    const calls = Array.isArray(payload) ? payload : payload?.calls;
+    if (!Array.isArray(calls)) {
+      throw httpError("Avito ответило без списка calls. Синхронизация остановлена, данные не были помечены как обновлённые.", 502);
+    }
+    return calls;
+  };
+
+  if (mode === "check") {
+    const sample = await fetchPage(0, ranges[0]);
+    return {
+      ok: true,
+      connected: true,
+      api: "CallTracking",
+      sample_count: sample.length,
+      checked_at: now.toISOString(),
+      message: sample.length
+        ? "Доступ к CallTracking API подтверждён. Avito вернул звонки за последние 24 часа."
+        : "Доступ к CallTracking API подтверждён. За последние 24 часа звонков нет."
+    };
+  }
+
+  let imported = 0, skipped = 0, pages = 0;
+  const maxPagesPerRange = 100;
+
+  for (const range of ranges) {
+    let offset = 0;
+    let rangePages = 0;
+    let morePagesRemain = false;
+    while (rangePages < maxPagesPerRange) {
+      const calls = await fetchPage(offset, range);
+      pages++;
+      rangePages++;
+      if (!calls.length) break;
+
+      for (const item of calls) {
+        const callId = String(item?.callId ?? item?.call_id ?? item?.id ?? "");
+        if (!callId) { skipped++; continue; }
+
+        const existing = await getDoc(sql, "avito_calls", callId);
+        const phone = String(item?.buyerPhone || item?.buyer_phone || item?.phone || "").trim();
+        const talkDuration = Number(item?.talkDuration ?? item?.talk_duration ?? 0);
+        const itemId = item?.itemId ?? item?.item_id ?? null;
+        const callTime = item?.callTime || item?.call_time || item?.created_at || now.toISOString();
+        const mappedOwner = itemId == null ? null : (state.item_owner_map?.[String(itemId)] || null);
+        const ownerId = existing?.owner_id || mappedOwner;
+
+        const record = {
+          ...(existing || {}),
+          id: callId,
+          call_id: callId,
+          phone,
+          buyer_phone: phone,
+          seller_phone: String(item?.sellerPhone || item?.seller_phone || ""),
+          virtual_phone: String(item?.virtualPhone || item?.virtual_phone || ""),
+          ad_id: itemId == null ? null : String(itemId),
+          ad_title: itemId == null ? "Объявление не определено" : "Объявление №" + String(itemId),
+          occurred_at: callTime,
+          talk_duration: talkDuration,
+          waiting_duration: Number(item?.waitingDuration ?? item?.waiting_duration ?? 0),
+          status: talkDuration > 0 ? "answered" : "missed",
+          source: "avito_calltracking",
+          owner_id: ownerId,
+          unassigned: !ownerId,
+          account_id: null,
+          imported_at: existing?.imported_at || now.toISOString(),
+          updated_at: now.toISOString()
+        };
+
+        await putDoc(sql, "avito_calls", callId, record);
+        if (!existing) imported++;
+      }
+
+      if (calls.length < 100) break;
+      offset += calls.length;
+      if (rangePages >= maxPagesPerRange) {
+        morePagesRemain = true;
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+
+    if (morePagesRemain) {
+      throw httpError("Для одного временного периода найдено больше 10 000 звонков. Часть записей уже безопасно сохранена, повторите синхронизацию для продолжения.", 503);
+    }
+  }
+
+  await putDoc(sql, "avito_view_state", stateId, {
+    ...state,
+    id: stateId,
+    last_sync_at: now.toISOString(),
+    last_sync_from: requestedFrom.toISOString(),
+    last_sync_count: imported,
+    updated_at: now.toISOString()
+  });
+  await addRecord(sql, "audit_log", {
+    entity_type: "avito_calltracking",
+    entity_id: stateId,
+    action: "sync",
+    actor_id: profile.id,
+    actor_role: profile.role,
+    occurred_at: now.toISOString(),
+    details: "Импортировано новых звонков: " + imported + "; страниц: " + pages + "; пропущено записей без ID: " + skipped
+  });
+
+  return {
+    ok: true,
+    connected: true,
+    imported,
+    pages,
+    skipped,
+    synced_from: requestedFrom.toISOString(),
+    synced_to: now.toISOString(),
+    message: imported
+      ? "Синхронизация завершена. Новых звонков: " + imported + "."
+      : "Синхронизация завершена. Новых звонков за выбранный период не найдено."
+  };
+}
+async function avitoApiConnectionCheck(sql, profile) {
+  if (!isLeader(profile)) throw httpError("Проверять подключение Авито может только руководитель или БОСС.", 403);
+
+  const { clientId, clientSecret } = await getAvitoCredentials(sql);
+  if (!clientId || !clientSecret) throw httpError("Сначала укажите Client ID и Client Secret в настройках Авито-Трек.", 503);
+
+  const timeoutMs = 15000;
+  let tokenResponse;
+  try {
+    tokenResponse = await fetch("https://api.avito.ru/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "client_credentials",
+        client_id: clientId,
+        client_secret: clientSecret
+      }),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch {
+    throw httpError("Не удалось связаться с сервером авторизации Авито. Проверьте доступность API и повторите попытку.", 502);
+  }
+
+  if (!tokenResponse.ok) {
+    const status = tokenResponse.status;
+    if (status === 400 || status === 401 || status === 403) {
+      throw httpError("Авито отклонило авторизацию. Проверьте Client ID, Client Secret и доступ приложения.", 502);
+    }
+    throw httpError("Сервер авторизации Авито вернул ошибку HTTP " + status + ".", 502);
+  }
+
+  let tokenData;
+  try { tokenData = await tokenResponse.json(); }
+  catch { throw httpError("Авито вернул некорректный ответ авторизации.", 502); }
+  const accessToken = String(tokenData?.access_token || "");
+  if (!accessToken) throw httpError("Авито не вернул токен доступа.", 502);
+
+  let accountResponse;
+  try {
+    accountResponse = await fetch("https://api.avito.ru/core/v1/accounts/self", {
+      method: "GET",
+      headers: { "Authorization": "Bearer " + accessToken, "Accept": "application/json" },
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch {
+    throw httpError("Токен получен, но не удалось проверить корпоративный аккаунт Авито.", 502);
+  }
+
+  if (!accountResponse.ok) {
+    throw httpError("Токен получен, но Авито не разрешило прочитать профиль аккаунта (HTTP " + accountResponse.status + "). Проверьте доступ user:read.", 502);
+  }
+
+  let account;
+  try { account = await accountResponse.json(); }
+  catch { throw httpError("Авито вернул некорректные данные аккаунта.", 502); }
+
+  return {
+    ok: true,
+    connected: true,
+    account_id: account?.id ?? null,
+    account_name: String(account?.name || ""),
+    token_type: String(tokenData?.token_type || "Bearer"),
+    expires_in: Number(tokenData?.expires_in || 0),
+    checked_at: new Date().toISOString(),
+    message: "Авторизация Авито подтверждена. Секреты и токен не возвращаются в CRM."
+  };
+}
+
 export async function handler(event) {
   try {
     const method = String(event?.httpMethod || event?.requestContext?.http?.method || "").toUpperCase();
@@ -1721,6 +2379,11 @@ export async function handler(event) {
 
     const profile = await requireProfile(sql, user);
     if (input.op === "me") return response(200, { user: { id: user.id, email: profile.email }, profile: profileView(profile) }, event);
+    if (input.op === "avito_connection_check") return response(200, await avitoApiConnectionCheck(sql, profile), event);
+    if (input.op === "avito_settings_get") return response(200, await avitoSettingsGet(sql, profile), event);
+    if (input.op === "avito_settings_save") return response(200, await avitoSettingsSave(sql, profile, input), event);
+    if (input.op === "avito_calltracking_check") return response(200, await avitoCallTrackingRun(sql, profile, input, "check"), event);
+    if (input.op === "avito_calltracking_sync") return response(200, await avitoCallTrackingRun(sql, profile, input, "sync"), event);
     if (input.op === "push_config") return response(200, { public_key: String(process.env.VAPID_PUBLIC_KEY || "") }, event);
     if (input.op === "push_subscribe") return response(200, await pushSubscribeOp(sql, profile, input), event);
     if (input.op === "push_unsubscribe") return response(200, await pushUnsubscribeOp(sql, profile, input), event);
@@ -1745,10 +2408,15 @@ export async function handler(event) {
     if (input.op === "plans") return response(200, await plansOp(sql, profile, input), event);
     if (input.op === "contests") return response(200, await contestsOp(sql, profile, input), event);
     if (input.op === "analytics") return response(200, await analyticsOp(sql, profile, input), event);
+    if (input.op === "cash_analytics") return response(200, await cashAnalyticsOp(sql, profile), event);
+    if (input.op === "ai_rejection_analysis") return response(200, await aiRejectionAnalysisOp(sql, profile, input), event);
     if (input.op === "journal") return response(200, await journalOp(sql, profile), event);
     if (input.op === "avito_all") return response(200, await avitoAll(sql, profile), event);
+    if (input.op === "avito_call_assign") return response(200, await avitoCallAssign(sql, profile, input), event);
+    if (input.op === "avito_call_convert") return response(200, await avitoCallConvert(sql, profile, user, input), event);
     if (input.op === "avito_account_save") return response(200, await avitoAccountSave(sql, profile, input), event);
     if (input.op === "avito_account_disconnect") return response(200, await avitoAccountDisconnect(sql, profile, input), event);
+    if (input.op === "avito_account_delete") return response(200, await avitoAccountDelete(sql, profile, input), event);
     if (input.op === "lead_action") return response(200, await leadAction(sql, profile, input), event);
     if (input.op === "set") return response(200, await setDocument(sql, profile, user, input), event);
     if (input.op === "del") return response(200, await deleteDocument(sql, profile, user, input), event);
