@@ -2312,7 +2312,86 @@ async function avitoApiDiagnostics(sql, profile) {
   const employeeResult = results.find(item => item.key === "hierarchy_employees");
   if (employeeResult?.ok) employeeResult.message = "Получено сотрудников: " + employees.length + (employees.length ? ". Список доступен для сопоставления." : ". Проверьте структуру ответа и доступ к иерархии.");
 
-  const items = await request("items", "Список объявлений корпоративного аккаунта", "/core/v1/items?status=active&per_page=5&page=1");
+  const items = await request("items", "Список объявлений для определения категорий", "/core/v1/items?status=active&per_page=100&page=1");
+
+  // Прямая read-only проверка: объявления каждого сотрудника по категориям,
+  // найденным в реальном ответе списка объявлений. Никаких привязок в Avito/YDB не меняем.
+  const itemRows = items.data?.resources
+    || items.data?.items
+    || items.data?.result?.resources
+    || items.data?.result?.items
+    || [];
+  const categoryIds = [...new Set((Array.isArray(itemRows) ? itemRows : [])
+    .map(row => Number(row?.categoryId ?? row?.category_id ?? row?.category?.id ?? row?.category?.categoryId ?? 0))
+    .filter(id => Number.isInteger(id) && id > 0))];
+  const directItemEmployees = new Map();
+  let employeeCategoryChecks = 0, directListingPages = 0, directListingErrors = 0;
+  const requestListingMap = async (employeeId, categoryId) => {
+    let lastItemId = null;
+    for (let page = 0; page < 30; page++) {
+      let response;
+      try {
+        response = await fetch("https://api.avito.ru/listItemsByEmployeeIdV1", {
+          method: "POST",
+          headers: { "Authorization": "Bearer " + accessToken, "Accept": "application/json", "Content-Type": "application/json" },
+          body: JSON.stringify({ employeeId: Number(employeeId), categoryId, ...(lastItemId ? { lastItemId } : {}) }),
+          signal: AbortSignal.timeout(20000)
+        });
+      } catch {
+        directListingErrors++;
+        return;
+      }
+      const raw = await response.text();
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch {}
+      directListingPages++;
+      if (!response.ok) {
+        directListingErrors++;
+        return;
+      }
+      const idsRaw = data?.items || data?.result?.items || data?.result || [];
+      const ids = Array.isArray(idsRaw) ? idsRaw : [];
+      for (const rawId of ids) {
+        const id = String(typeof rawId === "object" ? (rawId?.itemId ?? rawId?.id ?? "") : rawId);
+        if (!id || id === "0") continue;
+        if (!directItemEmployees.has(id)) directItemEmployees.set(id, new Set());
+        directItemEmployees.get(id).add(String(employeeId));
+      }
+      const hasNext = Boolean(data?.hasNext ?? data?.result?.hasNext);
+      if (!hasNext || !ids.length) return;
+      const last = ids[ids.length - 1];
+      lastItemId = String(typeof last === "object" ? (last?.itemId ?? last?.id ?? "") : last);
+      if (!lastItemId) return;
+    }
+  };
+  if (employees.length && categoryIds.length) {
+    for (const employee of employees) {
+      const employeeId = String(employee?.employeeId ?? employee?.employee_id ?? employee?.id ?? "");
+      if (!/^\\d+$/.test(employeeId) || Number(employeeId) <= 0) continue;
+      for (const categoryId of categoryIds) {
+        employeeCategoryChecks++;
+        await requestListingMap(employeeId, categoryId);
+      }
+    }
+  }
+  const directConflicts = [...directItemEmployees.entries()].filter(([, ids]) => ids.size !== 1);
+  const directExamples = [...directItemEmployees.entries()].slice(0, 8).map(([itemId, ids]) => {
+    const employeeIds = [...ids];
+    const employeeNames = employeeIds.map(id => employeeMap.get(id) || ("ID " + id));
+    return "объявление " + itemId + " → " + employeeNames.join(" / ");
+  });
+  const directMapOk = employees.length > 0 && categoryIds.length > 0 && employeeCategoryChecks > 0 && directListingErrors === 0;
+  results.push({
+    key: "employee_listing_map",
+    label: "Прямая связка сотрудник Avito → объявления",
+    ok: directMapOk,
+    http_status: null,
+    message: "Сотрудников: " + employees.length + "; категории из активных объявлений: " + (categoryIds.join(", ") || "не определены") + "; проверок сотрудник×категория: " + employeeCategoryChecks + "; страниц API: " + directListingPages + "; объявлений с привязкой: " + directItemEmployees.size + "; конфликтных привязок: " + directConflicts.length + "; ошибок запросов: " + directListingErrors + ". " +
+      (directExamples.length ? "Примеры: " + directExamples.join("; ") + ". " : "") +
+      (categoryIds.length ? "Это текущая привязка объявления к сотруднику, не историческая привязка на дату старого звонка." : "Автоматически подставлять categoryId не стали: сначала нужно получить категории объявлений.")
+  });
+
+  const statsResponse = userId
   const statsResponse = userId
     ? await request("calls_stats", "Агрегированная статистика звонков по объявлениям и сотрудникам", "/core/v1/accounts/" + encodeURIComponent(userId) + "/calls/stats/", "POST", { dateFrom, dateTo })
     : { ok: false, data: null };
