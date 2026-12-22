@@ -2255,7 +2255,8 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
     const completedAt = new Date().toISOString();
     const nextState = { ...state, id: stateId, updated_at: completedAt, sync_lock_owner: null, sync_lock_until: null };
     delete nextState.sync_progress;
-    if (Date.parse(progress.to) >= Date.now() - 24 * 60 * 60 * 1000) nextState.last_sync_at = completedAt;
+    if (Date.parse(progress.to) >= Date.now() - 24 * 60 * 60 * 1000) nextState.last_sync_at = progress.to;
+    nextState.last_sync_completed_at = completedAt;
     nextState.last_sync_from = progress.from;
     nextState.last_sync_count = progress.imported_total;
     if (progress.history_mode) nextState.last_history_import = { from: progress.from, to: progress.to, completed_at: completedAt, imported: progress.imported_total };
