@@ -2119,6 +2119,7 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
   if (!accountId && !statsError) statsError = "Avito не вернул ID корпоративного аккаунта.";
   const crmEmployeeMap = state.employee_profile_map || {};
   const manualAdMap = state.item_owner_map_v2 || {};
+  if (!Object.keys(crmEmployeeMap).length && !statsError) statsError = "Сотрудники Avito пока не сопоставлены с профилями CRM. Звонки сохранены; после настройки сопоставления их можно распределить автоматически.";
   let importedBatch = 0, skippedBatch = 0, pagesBatch = 0, mappingBatch = 0;
   const maxPagesPerRun = 1;
 
@@ -2193,6 +2194,11 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
       const resolvedEmployeeId = employeeIds && employeeIds.size === 1 && !employeeIds.has("0")
         ? [...employeeIds][0] : null;
       const resolvedOwnerId = resolvedEmployeeId ? String(crmEmployeeMap[resolvedEmployeeId] || "") : "";
+      if (resolvedEmployeeId && !resolvedOwnerId) {
+        const unmapped = new Set(progress.unmapped_employee_ids || []);
+        unmapped.add(resolvedEmployeeId);
+        progress.unmapped_employee_ids = [...unmapped];
+      }
       const oldManual = existing?.owner_id && existing?.assignment_source !== "avito_stats_daily";
       const manualAd = itemId == null ? null : manualAdMap[String(itemId)];
       const manualAdOwner = manualAd && Date.parse(callTime) >= Date.parse(manualAd.valid_from || "9999-12-31T00:00:00.000Z")
@@ -2254,7 +2260,7 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
       imported_total: progress.imported_total, pages: progress.pages_total,
       skipped: progress.skipped_total, mapped_batch: mappingBatch,
       synced_from: progress.from, synced_to: progress.to,
-      mapping_warning: statsError || "",
+      mapping_warning: [statsError, (progress.unmapped_employee_ids?.length ? "Не сопоставлены ID сотрудников Avito: " + progress.unmapped_employee_ids.join(", ") + "." : "")].filter(Boolean).join(" "),
       message: "Загрузка завершена. Новых звонков: " + progress.imported_total + ". Автоматически сопоставлено в этой порции: " + mappingBatch + "." + (statsError ? " " + statsError : "")
     };
   }
@@ -2266,7 +2272,7 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
     imported_total: progress.imported_total, pages: progress.pages_total,
     skipped: progress.skipped_total, mapped_batch: mappingBatch,
     progress: { current_range: progress.range_index + 1, total_ranges: progress.ranges.length, offset: progress.offset, from: progress.from, to: progress.to },
-    mapping_warning: statsError || "",
+    mapping_warning: [statsError, (progress.unmapped_employee_ids?.length ? "Не сопоставлены ID сотрудников Avito: " + progress.unmapped_employee_ids.join(", ") + "." : "")].filter(Boolean).join(" "),
     message: "Порция обработана. Продолжаем загрузку истории."
   };
 }
