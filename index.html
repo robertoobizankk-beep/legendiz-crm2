@@ -895,23 +895,75 @@ function bounds(){const now=new Date(),start=new Date(now),end=new Date(now);con
 function renderReports(){if(!$('reportContent'))return;const [from,to]=bounds(),inRange=d=>{if(!d)return false;const x=new Date(d);return x>=from&&x<=to};const isAgentOrigin=l=>profiles.some(p=>p.id===l.created_by&&p.role==='agent');const scoped=isAgent()?workspaceLeads():leads.filter(l=>isAdmin()||l.owner_id===profile.id);const cohort=scoped.filter(l=>inRange(l.created_at));const stages=[...STAGES,'Отказ','Расторгнут'];const items=stages.map(st=>[st,cohort.filter(l=>leadStage(l)===st).length]);const colors=['#8b6b52','#bd966f','#d4b99e','#6d8b78','#405d50','#bd4545','#77716a'];const pie=(arr)=>{const total=arr.reduce((a,x)=>a+x[1],0);if(!total)return '<p class="muted">За выбранный период лидов нет.</p>';let offset=0;const seg=arr.map((x,i)=>{const v=x[1]/total*100,part=`<span style="position:absolute;inset:0;border-radius:50%;background:conic-gradient(${colors[i%colors.length]} ${offset}% ${offset+v}%,transparent ${offset+v}% 100%);"></span>`;offset+=v;return part}).join('');return `<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><div style="width:140px;height:140px;position:relative;border-radius:50%;overflow:hidden">${seg}<div style="position:absolute;inset:32px;background:var(--card);border-radius:50%;display:grid;place-items:center;font-weight:800">${total}</div></div><div>${arr.map((x,i)=>`<div style="font-size:13px;margin:4px 0"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${colors[i%colors.length]}"></span> ${esc(x[0])}: <b>${x[1]}</b></div>`).join('')}</div></div>`};const eventRows=[['Звонки',a=>a.kind==='call'],['Встречи',a=>a.kind==='meeting'],['Консультации',a=>a.kind==='other'&&(a.note||'').startsWith('CONSULTATION_EVENT')],['Брони',a=>a.kind==='booking'],['Договоры',a=>a.kind==='contract']];const scopedIds=new Set(scoped.map(l=>l.id));const periodActivities=activities.filter(a=>inRange(a.occurred_at)&&scopedIds.has(a.lead_id));const eventCounts=eventRows.map(([label,test])=>[label,periodActivities.filter(test).length]);let charts='',managerBlock='';if(isAdmin()){const managers=profiles.filter(p=>isManager(p));const robert=profiles.find(p=>(p.full_name||'').toLowerCase().includes('роберт'));const pavel=profiles.find(p=>(p.full_name||'').toLowerCase().includes('павел'));const makeManagerPie=(person,label)=>{const own=person?cohort.filter(l=>l.owner_id===person.id):[];const data=stages.map(st=>[st,own.filter(l=>l.stage===st).length]);return `<div class="pie-card"><h3>${esc(label)}</h3>${person?pie(data):'<p class="muted">Сотрудник не найден в профилях.</p>'}</div>`};charts=`<div class="pie-row">${makeManagerPie(robert,'Роберт — текущие статусы лидов')}${makeManagerPie(pavel,'Павел — текущие статусы лидов')}</div>`;managerBlock=`<h2 style="margin-top:22px">Сравнение менеджеров по действиям</h2><div class="tablewrap"><table><thead><tr><th>Сотрудник</th>${eventRows.map(x=>`<th>${x[0]}</th>`).join('')}<th>Всего лидов периода</th><th>Договоры / лиды</th></tr></thead><tbody>${profiles.filter(p=>isManager(p)).map(p=>{const pl=cohort.filter(l=>l.owner_id===p.id);const contracts=pl.filter(l=>canonicalStage(l.stage)==='Договор').length;return `<tr><td>${esc(p.full_name||p.email)}</td>${eventRows.map(([label,test])=>`<td>${periodActivities.filter(a=>a.created_by===p.id&&test(a)).length}</td>`).join('')}<td>${pl.length}</td><td>${pl.length?Math.round(contracts/pl.length*100)+'%':'—'}</td></tr>`}).join('')}</tbody></table></div>`}else{charts=`<div class="pie-card"><h3>${isAgent()?'Мои заявки — включая переданные менеджерам':'Мои лиды — распределение по текущим статусам'}</h3>${pie(items)}</div>`;managerBlock=`<h2 style="margin-top:22px">Мои действия за период</h2><div class="reportgrid">${eventCounts.map(([label])=>`<div class="reportitem"><span>${label}</span><b>${periodActivities.filter(a=>(isAgent()?scoped.some(l=>l.id===a.lead_id):a.created_by===profile.id)&&eventRows.find(y=>y[0]===label)[1](a)).length}</b></div>`).join('')}</div>`}const cancellationRows=periodActivities.filter(a=>a.kind==='other'&&(a.note||'').startsWith('BOOKING_CANCELLED')).map(a=>`<li><b>${esc(leads.find(l=>l.id===a.lead_id)?.name||'Лид удалён')}</b> — ${esc((a.note||'').replace(/^BOOKING_CANCELLED\s*\|\s*/,''))}</li>`);const reasons=scoped.filter(l=>l.rejected_at&&inRange(l.rejected_at)).map(l=>`<li><b>${esc(l.name)}</b> — ${esc(l.rejection_reason||'Причина не указана')}</li>`);const termReasons=scoped.filter(l=>l.terminated_at&&inRange(l.terminated_at)).map(l=>`<li><b>${esc(l.name)}</b> — ${esc(l.termination_reason||'Причина не указана')}</li>`);const scopedIdsForRevival=new Set(scoped.map(l=>l.id));const revivalEvents=stageHistory.filter(h=>h.stage_from==='Отказ'&&STAGES.includes(canonicalStage(h.stage_to))&&scopedIdsForRevival.has(h.lead_id)&&inRange(h.created_at)).sort((a,b)=>new Date(a.created_at)-new Date(b.created_at));const revivalGroups=new Map();for(const ev of revivalEvents){if(!revivalGroups.has(ev.lead_id))revivalGroups.set(ev.lead_id,ev)}const revivedUnique=[...revivalGroups.entries()].map(([leadId,ev])=>{const lead=scoped.find(l=>l.id===leadId)||leads.find(l=>l.id===leadId)||{};const laterContract=stageHistory.filter(h=>h.lead_id===leadId&&['Договор','Договор подряда'].includes(h.stage_to)&&new Date(h.created_at)>=new Date(ev.created_at)).sort((a,b)=>new Date(a.created_at)-new Date(b.created_at));const closer=laterContract.length?profiles.find(p=>p.id===laterContract[laterContract.length-1].created_by):null;return {lead,ev,reviver:profiles.find(p=>p.id===ev.created_by),closer,closed:laterContract.length>0}});const revivedContracts=revivedUnique.filter(x=>x.closed).length;const revivalRate=revivedUnique.length?Math.round(revivedContracts/revivedUnique.length*100):0;const revivalByEmployee=new Map();for(const x of revivedUnique){const key=x.ev.created_by||'unknown';if(!revivalByEmployee.has(key))revivalByEmployee.set(key,{name:x.reviver?.full_name||x.reviver?.email||'Сотрудник не определён',revived:0,contracts:0});const row=revivalByEmployee.get(key);row.revived++;if(x.closed)row.contracts++}const revivalRowsHtml=revivedUnique.sort((a,b)=>new Date(b.ev.created_at)-new Date(a.ev.created_at)).map(x=>`<tr><td><b>${esc(x.lead.name||'Клиент')}</b><div class="muted">${esc(formatPhone(x.lead.phone)||'')}</div></td><td>${new Date(x.ev.created_at).toLocaleDateString('ru-RU')}</td><td>${esc(x.reviver?.full_name||'Не определён')}</td><td>${x.closed?esc(x.closer?.full_name||'Не определён'):'—'}</td><td>${x.closed?'<span class="pill A">Договор</span>':esc(x.lead.stage||'—')}</td></tr>`).join('');const revivalBlock=`<h2 style="margin-top:24px">Оживление отказников</h2><div class="reportgrid"><div class="reportitem"><span>Уникальных клиентов возвращено</span><b>${revivedUnique.length}</b></div><div class="reportitem"><span>Повторных возвращений сверх первого</span><b>${Math.max(0,revivalEvents.length-revivedUnique.length)}</b></div><div class="reportitem"><span>Дошли до договора после возвращения</span><b>${revivedContracts}</b></div><div class="reportitem"><span>Конверсия оживления в договор</span><b>${revivalRate}%</b></div></div><h3 style="margin-top:16px">Результаты по сотрудникам, которые вернули клиентов</h3><div class="tablewrap"><table><thead><tr><th>Сотрудник</th><th>Оживлено клиентов</th><th>Договоры после оживления</th><th>Конверсия</th></tr></thead><tbody>${[...revivalByEmployee.values()].sort((a,b)=>b.revived-a.revived).map(x=>`<tr><td>${esc(x.name)}</td><td>${x.revived}</td><td>${x.contracts}</td><td>${x.revived?Math.round(x.contracts/x.revived*100):0}%</td></tr>`).join('')||'<tr><td colspan="4" class="empty">За выбранный период оживлений нет</td></tr>'}</tbody></table></div><h3 style="margin-top:16px">Кто вернул клиента и кто довёл до договора</h3><div class="tablewrap"><table><thead><tr><th>Клиент</th><th>Дата возвращения</th><th>Оживил</th><th>Закрыл договор</th><th>Текущий статус</th></tr></thead><tbody>${revivalRowsHtml||'<tr><td colspan="5" class="empty">Нет возвращённых клиентов за выбранный период</td></tr>'}</tbody></table></div>`;const conversion=cohort.length?Math.round(cohort.filter(l=>canonicalStage(l.stage)==='Договор').length/cohort.length*100):0;const managerPerformance=isAdmin()?(()=>{const rows=profiles.filter(p=>isManager(p)).map(p=>{const count=periodActivities.filter(a=>a.created_by===p.id).length;return {p,count,leads:cohort.filter(l=>l.owner_id===p.id).length}}).sort((a,b)=>b.count-a.count);const max=Math.max(1,...rows.map(x=>x.count));return `<section class="manager-performance"><h2>Активность команды</h2><p class="muted">Сравнение действий сотрудников за выбранный период</p><div class="manager-performance-grid">${rows.map((x,i)=>`<div class="manager-performance-card"><div class="manager-performance-head"><b>${esc(x.p.full_name||x.p.email)}</b><span>#${i+1}</span></div><div class="manager-performance-track"><i style="width:${Math.round(x.count/max*100)}%"></i></div><div class="manager-performance-foot"><span>${x.count} действий</span><span>${x.leads} лидов</span></div></div>`).join('')||'<p class="muted">Нет данных по менеджерам за период.</p>'}</div></section>`})():'';$('reportContent').innerHTML=`<h2>Текущие статусы лидов за выбранный период</h2><div class="reportgrid">${items.map(x=>`<div class="reportitem"><span class="muted">${x[0]}</span><b>${x[1]}</b></div>`).join('')}</div><div class="reportgrid" style="margin:12px 0"><div class="reportitem"><span>Лидов в периоде</span><b>${cohort.length}</b></div><div class="reportitem"><span>Договоры подряда</span><b>${cohort.filter(l=>canonicalStage(l.stage)==='Договор').length}</b></div><div class="reportitem"><span>Доля договоров от лидов периода</span><b>${conversion}%</b></div></div><h2 style="margin-top:22px">Распределение лидов по менеджерам</h2>${charts}${managerBlock}${managerPerformance}<div class="reportgrid" style="margin-top:22px"><div class="reportitem"><h3>Отмены броней (${cancellationRows.length})</h3><ul>${cancellationRows.join('')||'<li>Нет отмен броней за период</li>'}</ul></div><div class="reportitem"><h3>Отказы (${reasons.length})</h3><ul>${reasons.join('')||'<li>Нет отказов за период</li>'}</ul></div><div class="reportitem"><h3>Расторжения (${termReasons.length})</h3><ul>${termReasons.join('')||'<li>Нет расторжений за период</li>'}</ul></div></div>${revivalBlock}<p class="muted">Период: ${from.toLocaleDateString('ru-RU')} — ${to.toLocaleDateString('ru-RU')}. Статусы — лиды, созданные в выбранном периоде, сгруппированные по их текущему статусу. Действия — записи журнала за выбранный период. Конверсия — доля договоров среди лидов, созданных в этом периоде.</p>`}
 
 
-async function runAvitoCallTracking(mode){
- const check=$('avitoCheckBtn'),sync=$('avitoSyncBtn');
- if(check)check.disabled=true;if(sync)sync.disabled=true;
- const active=mode==='check'?check:sync,original=active?.textContent;
- if(active)active.textContent=mode==='check'?'Проверяем доступ…':'Синхронизируем…';
+async function runAvitoCallTracking(mode,range=null){
+ const check=$('avitoCheckBtn'),sync=$('avitoSyncBtn'),history=$('avitoHistoryBtn');
+ if(check)check.disabled=true;if(sync)sync.disabled=true;if(history)history.disabled=true;
+ const active=mode==='check'?check:(range?history:sync),original=active?.textContent;
+ if(active)active.textContent=mode==='check'?'Проверяем доступ…':'Подготавливаем импорт…';
  try{
-  const result=await ydbCall({op:mode==='check'?'avito_calltracking_check':'avito_calltracking_sync'});
+  let payload={op:mode==='check'?'avito_calltracking_check':'avito_calltracking_sync'};
+  if(range){payload.from_date=range.from_date;payload.to_date=range.to_date;}
+  let result=await ydbCall(payload),loops=0;
+  while(result?.ok&&result.has_more&&loops<1000){
+   loops++;
+   const p=result.progress||{};
+   const label='Импортировано '+(result.imported_total||0)+' звонков · период '+(p.current_range||'?')+'/'+(p.total_ranges||'?');
+   if(active)active.textContent=label;
+   if($('avitoHistoryProgress'))$('avitoHistoryProgress').textContent=label+' · CRM продолжает загрузку автоматически.';
+   result=await ydbCall({op:'avito_calltracking_sync'});
+  }
+  if(result?.has_more)throw new Error('Импорт продолжается. Нажмите кнопку ещё раз — CRM продолжит с сохранённого места.');
   await loadAvito();
   if(result?.ok){
    avitoData.integration_ready=true;
-   avitoData.integration_message=result.message+(result.imported!==undefined?' Новых звонков: '+result.imported+'.':'');
+   avitoData.integration_message=result.message;
    renderAvito();
-   const extra=result.imported!==undefined?'\nНовых звонков: '+result.imported:(result.sample_count!==undefined?'\nЗвонков в тестовой выборке: '+result.sample_count:'');
-   alert(result.message+extra);
+   const extra=result.imported_total!==undefined?'\nВсего новых звонков: '+result.imported_total+'\nСопоставлено в последней порции: '+(result.mapped_batch||0):(result.sample_count!==undefined?'\nЗвонков в тестовой выборке: '+result.sample_count:'');
+   if($('avitoHistoryProgress')&&range)$('avitoHistoryProgress').textContent=result.message+(result.mapping_warning?' '+result.mapping_warning:'');
+   alert(result.message+extra+(result.mapping_warning?'\n\n'+result.mapping_warning:''));
   }else alert('Avito не подтвердил операцию.');
- }catch(e){alert(e.message||'Не удалось выполнить запрос к Avito.');}
- finally{if(check)check.disabled=false;if(sync)sync.disabled=false;if(active&&original)active.textContent=original;}
+ }catch(e){
+  if($('avitoHistoryProgress'))$('avitoHistoryProgress').textContent=e.message||'Импорт остановлен. Можно продолжить повторным нажатием.';
+  alert(e.message||'Не удалось выполнить запрос к Avito.');
+ }finally{
+  if(check)check.disabled=false;if(sync)sync.disabled=false;if(history)history.disabled=false;
+  if(active&&original)active.textContent=original;
+ }
+}
+async function runAvitoHistoryImport(){
+ const from_date=$('avitoHistoryFrom')?.value,to_date=$('avitoHistoryTo')?.value;
+ if(!from_date||!to_date){alert('Укажите начало и конец периода.');return;}
+ if(from_date>to_date){alert('Дата начала не может быть позже даты окончания.');return;}
+ await runAvitoCallTracking('sync',{from_date,to_date});
+}
+async function loadAvitoEmployees(){
+ const btn=$('avitoEmployeesLoadBtn');if(btn)btn.disabled=true;
+ try{
+  const result=await ydbCall({op:'avito_employees_get'});
+  avitoEmployees=result.employees||[];avitoEmployeeProfiles=result.profiles||[];
+  renderAvitoEmployeeMapping();
+  const save=$('avitoEmployeeMappingSaveBtn');if(save)save.disabled=false;
+ }catch(e){alert(e.message||'Не удалось получить сотрудников Avito.');}
+ finally{if(btn)btn.disabled=false;}
+}
+function renderAvitoEmployeeMapping(){
+ const host=$('avitoEmployeeMapping');if(!host)return;
+ if(!avitoEmployees.length){host.innerHTML='<p class="muted">Список сотрудников Avito ещё не загружен.</p>';return;}
+ const options='<option value="">Не сопоставлен</option>'+avitoEmployeeProfiles.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.name)+' · '+esc(roleLabel(p.role))+(p.email?' · '+esc(p.email):'')+'</option>').join('');
+ host.innerHTML=avitoEmployees.map(e=>'<div class="avito-account"><strong>'+esc(e.name||('Сотрудник Avito '+e.employee_id))+'</strong><div class="muted">Avito ID: '+esc(e.employee_id)+(e.email?' · '+esc(e.email):'')+(e.phones?.length?' · '+esc(e.phones.join(', ')):'')+'</div><label>Профиль CRM</label><select id="avitoMap_'+esc(e.employee_id)+'">'+options+'</select></div>').join('');
+ for(const e of avitoEmployees){const el=$('avitoMap_'+e.employee_id);if(el)el.value=e.crm_profile_id||'';}
+}
+async function saveAvitoEmployeeMapping(){
+ if(!avitoEmployees.length){alert('Сначала загрузите сотрудников Avito.');return;}
+ const mappings=avitoEmployees.map(e=>({employee_id:e.employee_id,profile_id:$('avitoMap_'+e.employee_id)?.value||''}));
+ const btn=$('avitoEmployeeMappingSaveBtn');if(btn)btn.disabled=true;
+ try{
+  const result=await ydbCall({op:'avito_employee_map_save',mappings});
+  for(const e of avitoEmployees)e.crm_profile_id=$('avitoMap_'+e.employee_id)?.value||'';
+  if($('avitoHistoryProgress'))$('avitoHistoryProgress').textContent=result.message||'Сопоставление сохранено.';
+  alert(result.message||'Сопоставление сохранено.');
+ }catch(e){alert(e.message||'Не удалось сохранить сопоставление.');}
+ finally{if(btn)btn.disabled=false;}
 }
 async function runAvitoApiDiagnostics(){
  const btn=$('avitoDiagnosticsBtn');if(btn)btn.disabled=true;
@@ -940,6 +992,14 @@ function renderAvito(){
  $('avitoStats').innerHTML=[['Аккаунтов',accounts.filter(a=>a.is_active).length],['Всего звонков',allCalls.length],['Пропущенных',missed],['Повторных',allCalls.reduce((n,c)=>n+Math.max(0,Number(c.repeat_count)||0),0)]].map(x=>'<div class="stat"><span>'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join('');
  const checkBtn=$('avitoCheckBtn'),syncBtn=$('avitoSyncBtn');
  const diagnosticsBtn=$('avitoDiagnosticsBtn');if(diagnosticsBtn)diagnosticsBtn.classList.toggle('hidden',!leader);
+ const mapSection=$('avitoEmployeeMappingSection'),historySection=document.querySelector('.avito-history-tools');
+ if(mapSection)mapSection.classList.toggle('hidden',!leader);
+ if(historySection)historySection.classList.toggle('hidden',!leader);
+ if(leader){
+  const today=new Date(),from=new Date(today.getTime());from.setFullYear(from.getFullYear()-1);
+  if($('avitoHistoryFrom')&&!$('avitoHistoryFrom').value)$('avitoHistoryFrom').value=from.toISOString().slice(0,10);
+  if($('avitoHistoryTo')&&!$('avitoHistoryTo').value)$('avitoHistoryTo').value=today.toISOString().slice(0,10);
+ }
  if(checkBtn)checkBtn.classList.toggle('hidden',!leader);
  if(syncBtn)syncBtn.classList.toggle('hidden',!leader);
 
