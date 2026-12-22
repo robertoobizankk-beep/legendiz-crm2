@@ -2168,6 +2168,7 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
     const waitMs = Number.isFinite(lastRequestAt) ? Math.max(0, 12500 - (Date.now() - lastRequestAt)) : 0;
     if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
     const calls = await fetchPage(progress.offset, range);
+    if (calls.length && dayEmployeeMap.size === 0 && !statsError) statsError = "Для части периода Avito не вернул дневную статистику по сотрудникам. Такие звонки останутся нераспределёнными до повторной проверки.";
     const requestedAt = new Date().toISOString();
     state = { ...state, last_calltracking_request_at: requestedAt, avito_account_id: accountId || state.avito_account_id || null };
     await putDoc(sql, "avito_view_state", stateId, state);
