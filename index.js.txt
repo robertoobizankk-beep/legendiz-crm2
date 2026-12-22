@@ -1953,6 +1953,8 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
     const responseKeys = tokenData && typeof tokenData === "object" && !Array.isArray(tokenData)
       ? Object.keys(tokenData).filter(key => !/token|secret|password|key|auth/i.test(key)).join(", ")
       : "";
+    const safeError = String(tokenData?.error || "").slice(0, 160);
+    const safeDescription = String(tokenData?.error_description || tokenData?.message || "").slice(0, 240);
     const safeBody = !tokenData
       ? tokenRaw.replace(/<[^>]*>/g, " ").replace(/\\s+/g, " ").trim().slice(0, 180)
       : "";
@@ -1961,6 +1963,8 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
       "Content-Type: " + tokenContentType,
       tokenRaw ? "Размер ответа: " + tokenRaw.length + " байт" : "Тело ответа пустое",
       responseKeys ? "Поля ответа: " + responseKeys : "",
+      safeError ? "Код ошибки Авито: " + safeError : "",
+      safeDescription ? "Описание ошибки Авито: " + safeDescription : "",
       tokenJsonError ? "Ответ не является JSON: " + tokenJsonError : "",
       safeBody ? "Начало ответа (без HTML-разметки): " + safeBody : ""
     ].filter(Boolean).join("; ");
