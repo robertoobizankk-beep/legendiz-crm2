@@ -2399,7 +2399,6 @@ async function avitoApiDiagnostics(sql, profile) {
   });
 
   const statsResponse = userId
-  const statsResponse = userId
     ? await request("calls_stats", "Агрегированная статистика звонков по объявлениям и сотрудникам", "/core/v1/accounts/" + encodeURIComponent(userId) + "/calls/stats/", "POST", { dateFrom, dateTo })
     : { ok: false, data: null };
   if (!userId) results.push({ key: "calls_stats", label: "Агрегированная статистика звонков по объявлениям и сотрудникам", ok: false, http_status: 0, message: "Не удалось получить ID главного аккаунта." });
