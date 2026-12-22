@@ -2147,7 +2147,7 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
       const manualAd = itemId == null ? null : manualAdMap[String(itemId)];
       const manualAdOwner = manualAd && Date.parse(callTime) >= Date.parse(manualAd.valid_from || "9999-12-31T00:00:00.000Z")
         ? String(manualAd.profile_id || "") : "";
-      let ownerId = oldManual ? existing.owner_id : (resolvedOwnerId || (autoOwnerCanRefresh ? "" : existing?.owner_id) || manualAdOwner || null);
+      let ownerId = oldManual ? existing.owner_id : (resolvedOwnerId || existing?.owner_id || manualAdOwner || null);
       let assignmentSource = oldManual ? (existing.assignment_source || "manual") : (resolvedOwnerId ? "avito_stats_daily" : (manualAdOwner ? "manual_ad_mapping" : (existing?.assignment_source || null)));
       if (resolvedOwnerId) mappingBatch++;
       const record = {
