@@ -1895,37 +1895,7 @@ async function deliverOverduePushes(sql) {
 
 
 
-function avitoEncryptionKey() {
-  const master = String(process.env.AVITO_CONFIG_ENCRYPTION_KEY || "");
-  if (master.length < 32) throw httpError("Для защищённого хранения ключей Авито задайте в Cloud Function переменную AVITO_CONFIG_ENCRYPTION_KEY (не менее 32 символов).", 503);
-  return createHash("sha256").update(master).digest();
-}
-
-function encryptAvitoSecret(value) {
-  const key = avitoEncryptionKey();
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  const encrypted = Buffer.concat([cipher.update(String(value), "utf8"), cipher.final()]);
-  return { version: 1, iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: encrypted.toString("base64") };
-}
-
-function decryptAvitoSecret(payload) {
-  if (!payload || payload.version !== 1) return "";
-  const decipher = createDecipheriv("aes-256-gcm", avitoEncryptionKey(), Buffer.from(payload.iv, "base64"));
-  decipher.setAuthTag(Buffer.from(payload.tag, "base64"));
-  return Buffer.concat([decipher.update(Buffer.from(payload.data, "base64")), decipher.final()]).toString("utf8");
-}
-
-async function getAvitoCredentials(sql) {
-  const saved = await getDoc(sql, "avito_view_state", "avito_credentials");
-  if (saved?.client_id_encrypted && saved?.client_secret_encrypted) {
-    try {
-      return { clientId: decryptAvitoSecret(saved.client_id_encrypted), clientSecret: decryptAvitoSecret(saved.client_secret_encrypted), source: "crm" };
-    } catch (error) {
-      console.error("Avito credentials decryption failed:", error?.message || error);
-      throw httpError("Не удалось расшифровать сохранённые ключи Авито. Проверьте AVITO_CONFIG_ENCRYPTION_KEY.", 503);
-    }
-  }
+async function getAvitoCredentials() {
   return {
     clientId: String(process.env.AVITO_CLIENT_ID || "").trim(),
     clientSecret: String(process.env.AVITO_CLIENT_SECRET || "").trim(),
@@ -1933,54 +1903,11 @@ async function getAvitoCredentials(sql) {
   };
 }
 
-async function avitoSettingsGet(sql, profile) {
-  if (!isLeader(profile)) throw httpError("Настройки Авито доступны только руководителю и БОССу.", 403);
-  const saved = await getDoc(sql, "avito_view_state", "avito_credentials");
-  const envReady = Boolean(process.env.AVITO_CLIENT_ID && process.env.AVITO_CLIENT_SECRET);
-  return {
-    ok: true,
-    configured: Boolean(saved?.client_id_encrypted && saved?.client_secret_encrypted) || envReady,
-    source: saved?.client_id_encrypted ? "crm" : (envReady ? "environment" : "none"),
-    client_id_hint: saved?.client_id_hint || (envReady ? String(process.env.AVITO_CLIENT_ID).slice(0, 4) + "••••" : ""),
-    updated_at: saved?.updated_at || null,
-    encryption_ready: String(process.env.AVITO_CONFIG_ENCRYPTION_KEY || "").length >= 32
-  };
-}
-
-async function avitoSettingsSave(sql, profile, input) {
-  if (!isLeader(profile)) throw httpError("Настройки Авито доступны только руководителю и БОССу.", 403);
-  const clientId = String(input.client_id || "").trim();
-  const clientSecret = String(input.client_secret || "").trim();
-  if (!clientId || !clientSecret) throw httpError("Заполните Client ID и Client Secret. Для сохранения нужно указать оба значения.", 400);
-  if (clientId.length > 500 || clientSecret.length > 2000) throw httpError("Проверьте длину ключей Авито.", 400);
-  const encryptedId = encryptAvitoSecret(clientId);
-  const encryptedSecret = encryptAvitoSecret(clientSecret);
-  const now = new Date().toISOString();
-  await putDoc(sql, "avito_view_state", "avito_credentials", {
-    id: "avito_credentials",
-    client_id_encrypted: encryptedId,
-    client_secret_encrypted: encryptedSecret,
-    client_id_hint: clientId.slice(0, 4) + "••••",
-    updated_at: now,
-    updated_by: profile.id
-  });
-  await addRecord(sql, "audit_log", {
-    entity_type: "avito_credentials",
-    entity_id: "avito_credentials",
-    action: "credentials_updated",
-    actor_id: profile.id,
-    actor_role: profile.role,
-    occurred_at: now,
-    details: "Обновлены корпоративные ключи Avito; значения в журнал не записываются."
-  });
-  return { ok: true, configured: true, client_id_hint: clientId.slice(0, 4) + "••••", updated_at: now, message: "Ключи Авито сохранены в CRM в зашифрованном виде." };
-}
-
 async function avitoCallTrackingRun(sql, profile, input, mode) {
   if (!isLeader(profile)) throw httpError("Подключать и синхронизировать корпоративный Avito может только руководитель или БОСС.", 403);
 
   const { clientId, clientSecret } = await getAvitoCredentials(sql);
-  if (!clientId || !clientSecret) throw httpError("Сначала укажите Client ID и Client Secret в настройках Авито-Трек.", 503);
+  if (!clientId || !clientSecret) throw httpError("Задайте AVITO_CLIENT_ID и AVITO_CLIENT_SECRET в переменных окружения Cloud Function.", 503);
 
   const describeAvitoError = value => {
     if (value == null || value === "") return "";
@@ -2254,7 +2181,7 @@ async function avitoApiConnectionCheck(sql, profile) {
   if (!isLeader(profile)) throw httpError("Проверять подключение Авито может только руководитель или БОСС.", 403);
 
   const { clientId, clientSecret } = await getAvitoCredentials(sql);
-  if (!clientId || !clientSecret) throw httpError("Сначала укажите Client ID и Client Secret в настройках Авито-Трек.", 503);
+  if (!clientId || !clientSecret) throw httpError("Задайте AVITO_CLIENT_ID и AVITO_CLIENT_SECRET в переменных окружения Cloud Function.", 503);
 
   const timeoutMs = 15000;
   let tokenResponse;
@@ -2322,7 +2249,7 @@ async function avitoApiConnectionCheck(sql, profile) {
 async function avitoApiDiagnostics(sql, profile) {
   if (!isLeader(profile)) throw httpError("Проверять доступы Авито может только руководитель или БОСС.", 403);
   const { clientId, clientSecret } = await getAvitoCredentials(sql);
-  if (!clientId || !clientSecret) throw httpError("Сначала укажите Client ID и Client Secret в настройках Авито-Трек.", 503);
+  if (!clientId || !clientSecret) throw httpError("Задайте AVITO_CLIENT_ID и AVITO_CLIENT_SECRET в переменных окружения Cloud Function.", 503);
   let tokenResponse;
   try {
     tokenResponse = await fetch("https://api.avito.ru/token", {
