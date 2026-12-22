@@ -2072,7 +2072,6 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
   while (progress.range_index < progress.ranges.length && pagesBatch < maxPagesPerRun) {
     const range = progress.ranges[progress.range_index];
     dayEmployeeMap.clear();
-    let statsAvailable = false;
     if (accountId) {
       try {
         const statsResponse = await fetch("https://api.avito.ru/core/v1/accounts/" + encodeURIComponent(accountId) + "/calls/stats/", {
@@ -2103,7 +2102,6 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
               dayEmployeeMap.get(key).add(employeeId);
             }
           }
-          statsAvailable = true;
         } else {
           statsError = "Статистика сотрудников Avito недоступна" + (statsResponse.status ? " (HTTP " + statsResponse.status + ")" : "") + ". Звонки будут сохранены без автоматического ответственного до повторной синхронизации.";
         }
@@ -2143,7 +2141,6 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
         ? [...employeeIds][0] : null;
       const resolvedOwnerId = resolvedEmployeeId ? String(crmEmployeeMap[resolvedEmployeeId] || "") : "";
       const oldManual = existing?.owner_id && existing?.assignment_source !== "avito_stats_daily";
-      const autoOwnerCanRefresh = existing?.assignment_source === "avito_stats_daily";
       const manualAd = itemId == null ? null : manualAdMap[String(itemId)];
       const manualAdOwner = manualAd && Date.parse(callTime) >= Date.parse(manualAd.valid_from || "9999-12-31T00:00:00.000Z")
         ? String(manualAd.profile_id || "") : "";
