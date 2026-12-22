@@ -2326,16 +2326,27 @@ async function avitoEmployeesGet(sql, profile) {
   const state = await getDoc(sql, "avito_view_state", stateId) || { id: stateId };
   const profiles = await getCollection(sql, "profiles");
   const mapping = state.employee_profile_map || {};
+  const activeProfiles = profiles.filter(p => p.is_active !== false && ["manager","sales","agent","boss","admin"].includes(p.role));
+  const byEmail = new Map();
+  for (const p of activeProfiles) {
+    const email = String(p.email || "").trim().toLowerCase();
+    if (!email) continue;
+    if (byEmail.has(email)) byEmail.set(email, null);
+    else byEmail.set(email, p.id);
+  }
   await putDoc(sql, "avito_view_state", stateId, {
     ...state, id: stateId, avito_employees: employees,
     avito_employees_updated_at: new Date().toISOString()
   });
   return {
-    ok: true, employees: employees.map(employee => ({ ...employee, crm_profile_id: String(mapping[employee.employee_id] || "") })),
-    profiles: profiles.filter(p => p.is_active !== false && ["manager","sales","agent","boss","admin"].includes(p.role))
-      .map(p => ({ id: p.id, name: p.full_name || p.email || "Сотрудник", email: p.email || "", role: p.role })),
+    ok: true, employees: employees.map(employee => ({
+      ...employee,
+      crm_profile_id: String(mapping[employee.employee_id] || (employee.email ? byEmail.get(employee.email.trim().toLowerCase()) : "") || ""),
+      email_match_suggestion: !mapping[employee.employee_id] && !!(employee.email && byEmail.get(employee.email.trim().toLowerCase()))
+    })),
+    profiles: activeProfiles.map(p => ({ id: p.id, name: p.full_name || p.email || "Сотрудник", email: p.email || "", role: p.role })),
     mapped_count: Object.keys(mapping).filter(id => mapping[id]).length,
-    message: "Получено сотрудников Avito: " + employees.length + ". Сопоставьте каждого с профилем CRM."
+    message: "Получено сотрудников Avito: " + employees.length + ". Совпадения по точному email предложены автоматически; проверьте и сохраните."
   };
 }
 
@@ -2367,12 +2378,26 @@ async function avitoEmployeeMapSave(sql, profile, input) {
     ...state, id: stateId, employee_profile_map: mapping,
     employee_profile_map_updated_at: new Date().toISOString()
   });
+  const calls = await getCollection(sql, "avito_calls");
+  let reassigned = 0, remaining = 0;
+  for (const call of calls) {
+    const employeeId = String(call.avito_employee_id || "");
+    const targetId = employeeId ? String(mapping[employeeId] || "") : "";
+    if (!targetId || (call.owner_id && call.assignment_source !== "avito_stats_daily")) continue;
+    if (reassigned >= 300) { remaining++; continue; }
+    await putDoc(sql, "avito_calls", call.id, {
+      ...call, owner_id: targetId, unassigned: false,
+      assignment_source: "avito_stats_daily", assignment_confidence: "daily_stats",
+      updated_at: new Date().toISOString()
+    });
+    reassigned++;
+  }
   await addRecord(sql, "audit_log", {
     entity_type: "avito_employee_mapping", entity_id: stateId, action: "save",
     actor_id: profile.id, actor_role: profile.role, occurred_at: new Date().toISOString(),
     details: "Сохранено сопоставлений сотрудников Avito с профилями CRM: " + Object.keys(mapping).length
   });
-  return { ok: true, mapped_count: Object.keys(mapping).length, message: "Сопоставление сохранено. Автоматическое назначение будет использовать дневную статистику Avito." };
+  return { ok: true, mapped_count: Object.keys(mapping).length, reassigned_count: reassigned, remaining_count: remaining, message: "Сопоставление сохранено. Назначено звонков из уже загруженной истории: " + reassigned + "." };
 }
 
 async function avitoApiDiagnostics(sql, profile) {
