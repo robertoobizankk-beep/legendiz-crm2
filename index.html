@@ -928,7 +928,7 @@ async function runAvitoCallTracking(mode,range=null){
   alert(e.message||'Не удалось выполнить запрос к Avito.');
  }finally{
   if(check)check.disabled=false;if(sync)sync.disabled=false;if(history)history.disabled=false;
-  if(active&&original)active.textContent=(active===history&&avitoData.sync_progress)?'Продолжить загрузку':original;
+  if(active===history)active.textContent=avitoData.sync_progress?'Продолжить загрузку':'Загрузить историю';else if(active&&original)active.textContent=original;
  }
 }
 async function runAvitoHistoryImport(){
@@ -974,7 +974,7 @@ async function saveAvitoEmployeeMapping(){
   alert((result.message||'Сопоставление сохранено.')+' Всего автоматически распределено: '+reassigned+'.'+(result.remaining_count?' Остались звонки для продолжения: '+result.remaining_count+'.':''));
 
  }catch(e){alert(e.message||'Не удалось сохранить сопоставление.');}
- finally{if(btn)btn.disabled=false;}
+ finally{if(btn){btn.disabled=false;btn.textContent='Сохранить сопоставление';}}
 }
 async function runAvitoApiDiagnostics(){
  const btn=$('avitoDiagnosticsBtn');if(btn)btn.disabled=true;
