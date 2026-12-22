@@ -2250,7 +2250,7 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
       : "Синхронизация завершена. Новых звонков за выбранный период не найдено."
   };
 }
-async function avitoApiConnectionCheck(profile) {
+async function avitoApiConnectionCheck(sql, profile) {
   if (!isLeader(profile)) throw httpError("Проверять подключение Авито может только руководитель или БОСС.", 403);
 
   const { clientId, clientSecret } = await getAvitoCredentials(sql);
@@ -2379,7 +2379,7 @@ export async function handler(event) {
 
     const profile = await requireProfile(sql, user);
     if (input.op === "me") return response(200, { user: { id: user.id, email: profile.email }, profile: profileView(profile) }, event);
-    if (input.op === "avito_connection_check") return response(200, await avitoApiConnectionCheck(profile), event);
+    if (input.op === "avito_connection_check") return response(200, await avitoApiConnectionCheck(sql, profile), event);
     if (input.op === "avito_settings_get") return response(200, await avitoSettingsGet(sql, profile), event);
     if (input.op === "avito_settings_save") return response(200, await avitoSettingsSave(sql, profile, input), event);
     if (input.op === "avito_calltracking_check") return response(200, await avitoCallTrackingRun(sql, profile, input, "check"), event);
