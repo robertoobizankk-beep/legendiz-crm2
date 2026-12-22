@@ -407,7 +407,14 @@ async function apiCall(payload,token=null){
   try{r=await fetch(YDB_API,{method:'POST',headers,body:JSON.stringify(payload)})}
   catch(error){throw new Error('Браузер не получил ответ от Cloud Function (CORS, адрес API или сеть). '+(error?.message||''))}
   let data={};try{data=await r.json()}catch(e){throw new Error('Сервер CRM вернул некорректный ответ ('+r.status+')')}
-  if(!r.ok)throw new Error(data.error||('Ошибка сервера CRM: '+r.status));
+  if(!r.ok){
+    const err=data?.error;
+    let message='';
+    if(typeof err==='string')message=err;
+    else if(err&&typeof err==='object')message=String(err.message||err.description||err.detail||err.error_description||JSON.stringify(err));
+    else message=String(data?.message||'Ошибка сервера CRM: '+r.status);
+    throw new Error(message||('Ошибка сервера CRM: '+r.status));
+  }
   return data;
 }
 async function ydbCall(payload){
