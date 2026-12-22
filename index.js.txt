@@ -1831,6 +1831,77 @@ async function deliverOverduePushes(sql) {
 }
 
 
+async function avitoApiConnectionCheck(profile) {
+  if (!isLeader(profile)) throw httpError("Проверять подключение Авито может только руководитель или БОСС.", 403);
+
+  const clientId = String(process.env.AVITO_CLIENT_ID || "").trim();
+  const clientSecret = String(process.env.AVITO_CLIENT_SECRET || "").trim();
+  if (!clientId || !clientSecret) {
+    throw httpError("Не заданы AVITO_CLIENT_ID и AVITO_CLIENT_SECRET в переменных Cloud Function.", 503);
+  }
+
+  const timeoutMs = 15000;
+  let tokenResponse;
+  try {
+    tokenResponse = await fetch("https://api.avito.ru/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "client_credentials",
+        client_id: clientId,
+        client_secret: clientSecret
+      }),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch {
+    throw httpError("Не удалось связаться с сервером авторизации Авито. Проверьте доступность API и повторите попытку.", 502);
+  }
+
+  if (!tokenResponse.ok) {
+    const status = tokenResponse.status;
+    if (status === 400 || status === 401 || status === 403) {
+      throw httpError("Авито отклонило авторизацию. Проверьте Client ID, Client Secret и доступ приложения.", 502);
+    }
+    throw httpError("Сервер авторизации Авито вернул ошибку HTTP " + status + ".", 502);
+  }
+
+  let tokenData;
+  try { tokenData = await tokenResponse.json(); }
+  catch { throw httpError("Авито вернул некорректный ответ авторизации.", 502); }
+  const accessToken = String(tokenData?.access_token || "");
+  if (!accessToken) throw httpError("Авито не вернул токен доступа.", 502);
+
+  let accountResponse;
+  try {
+    accountResponse = await fetch("https://api.avito.ru/core/v1/accounts/self", {
+      method: "GET",
+      headers: { "Authorization": "Bearer " + accessToken, "Accept": "application/json" },
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch {
+    throw httpError("Токен получен, но не удалось проверить корпоративный аккаунт Авито.", 502);
+  }
+
+  if (!accountResponse.ok) {
+    throw httpError("Токен получен, но Авито не разрешило прочитать профиль аккаунта (HTTP " + accountResponse.status + "). Проверьте доступ user:read.", 502);
+  }
+
+  let account;
+  try { account = await accountResponse.json(); }
+  catch { throw httpError("Авито вернул некорректные данные аккаунта.", 502); }
+
+  return {
+    ok: true,
+    connected: true,
+    account_id: account?.id ?? null,
+    account_name: String(account?.name || ""),
+    token_type: String(tokenData?.token_type || "Bearer"),
+    expires_in: Number(tokenData?.expires_in || 0),
+    checked_at: new Date().toISOString(),
+    message: "Авторизация Авито подтверждена. Секреты и токен не возвращаются в CRM."
+  };
+}
+
 export async function handler(event) {
   try {
     const method = String(event?.httpMethod || event?.requestContext?.http?.method || "").toUpperCase();
@@ -1892,6 +1963,7 @@ export async function handler(event) {
 
     const profile = await requireProfile(sql, user);
     if (input.op === "me") return response(200, { user: { id: user.id, email: profile.email }, profile: profileView(profile) }, event);
+    if (input.op === "avito_connection_check") return response(200, await avitoApiConnectionCheck(profile), event);
     if (input.op === "push_config") return response(200, { public_key: String(process.env.VAPID_PUBLIC_KEY || "") }, event);
     if (input.op === "push_subscribe") return response(200, await pushSubscribeOp(sql, profile, input), event);
     if (input.op === "push_unsubscribe") return response(200, await pushUnsubscribeOp(sql, profile, input), event);
