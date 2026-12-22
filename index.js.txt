@@ -1983,200 +1983,232 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
   }
 
   const stateId = "corporate_calltracking";
-  const state = await getDoc(sql, "avito_view_state", stateId) || {};
+  let state = await getDoc(sql, "avito_view_state", stateId) || { id: stateId };
   const now = new Date();
-  const checkFrom = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-  const requestedFrom = mode === "check"
-    ? checkFrom
-    : new Date(state.last_sync_at || (now.getTime() - 30 * 24 * 60 * 60 * 1000));
-  if (!Number.isFinite(requestedFrom.getTime())) {
-    throw httpError("В CRM сохранена некорректная дата последней синхронизации Avito. Проверьте состояние интеграции.", 500);
+  const explicitFrom = String(input.from_date || "").trim();
+  const explicitTo = String(input.to_date || "").trim();
+  if ((explicitFrom && !explicitTo) || (!explicitFrom && explicitTo)) {
+    throw httpError("Для исторической загрузки укажите обе даты: начало и конец периода.", 400);
   }
-
-  const ranges = [];
-  let cursor = requestedFrom;
-  // Avito ограничивает один временной диапазон тремя месяцами.
-  // Длинный перерыв синхронизируем отдельными окнами, не теряя историю.
-  while (cursor < now) {
-    const rangeEnd = new Date(Math.min(cursor.getTime() + 89 * 24 * 60 * 60 * 1000, now.getTime()));
-    ranges.push({ from: cursor.toISOString(), to: rangeEnd.toISOString() });
-    cursor = rangeEnd;
-    if (ranges.length > 40) {
-      throw httpError("Период с последней синхронизации слишком большой. Разделите восстановление истории на несколько запусков.", 400);
-    }
-  }
-  if (!ranges.length) ranges.push({ from: requestedFrom.toISOString(), to: now.toISOString() });
-
-  const fetchPage = async (offset, range) => {
-    let apiResponse;
-    try {
-      apiResponse = await fetch("https://api.avito.ru/calltracking/v1/getCalls/", {
-        method: "POST",
-        headers: {
-          "Authorization": "Bearer " + accessToken,
-          "Content-Type": "application/json",
-          "Accept": "application/json"
-        },
-        body: JSON.stringify({
-          dateTimeFrom: range.from,
-          dateTimeTo: range.to,
-          limit: 100,
-          offset
-        }),
-        signal: AbortSignal.timeout(20000)
-      });
-    } catch (error) {
-      throw httpError("Не удалось обратиться к CallTracking API Авито: " + (error?.name === "TimeoutError" ? "истекло время ожидания." : "ошибка сетевого соединения."), 502);
-    }
-
-    const raw = await apiResponse.text();
-    let payload = {};
-    try { payload = raw ? JSON.parse(raw) : {}; } catch {
-      if (apiResponse.ok) throw httpError("CallTracking API вернул не JSON. Проверьте формат ответа Avito.", 502);
-    }
-
-    if (!apiResponse.ok) {
-      const detail = describeAvitoError(payload?.error || payload?.message || payload);
-      throw httpError(
-        "CallTracking API вернул HTTP " + apiResponse.status + "." +
-        (detail ? " Причина: " + detail.slice(0, 240) : " Проверьте права приложения на CallTracking."),
-        apiResponse.status === 401 || apiResponse.status === 403 ? 502 : 503
-      );
-    }
-
-    // В успешном ответе Avito поле error обязательно и имеет вид {code:0,message:""}.
-    // Ошибкой считается только ненулевой code или непустое сообщение.
-    const apiError = payload?.error;
-    if (apiError && typeof apiError === "object") {
-      const errorCode = apiError.code;
-      const errorMessage = describeAvitoError(apiError.message);
-      const hasApiError = errorCode !== undefined
-        ? Number(errorCode) !== 0
-        : Boolean(errorMessage);
-      if (hasApiError) {
-        throw httpError("CallTracking API: " + (errorMessage || describeAvitoError(apiError)).slice(0, 240), 502);
-      }
-    } else if (apiError) {
-      throw httpError("CallTracking API: " + describeAvitoError(apiError).slice(0, 240), 502);
-    }
-
-    const calls = Array.isArray(payload) ? payload : payload?.calls;
-    if (!Array.isArray(calls)) {
-      throw httpError("Avito ответило без списка calls. Синхронизация остановлена, данные не были помечены как обновлённые.", 502);
-    }
-    return calls;
-  };
-
   if (mode === "check") {
-    const sample = await fetchPage(0, ranges[0]);
+    const checkRange = { from: new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString(), to: now.toISOString() };
+    const lastRequestAt = Date.parse(state.last_calltracking_request_at || "");
+    const waitMs = Number.isFinite(lastRequestAt) ? Math.max(0, 12500 - (Date.now() - lastRequestAt)) : 0;
+    if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
+    const sample = await fetchPage(0, checkRange);
+    state = { ...state, last_calltracking_request_at: new Date().toISOString() };
+    await putDoc(sql, "avito_view_state", stateId, state);
     return {
-      ok: true,
-      connected: true,
-      api: "CallTracking",
-      sample_count: sample.length,
+      ok: true, connected: true, api: "CallTracking", sample_count: sample.length,
       checked_at: now.toISOString(),
       message: sample.length
-        ? "Доступ к CallTracking API подтверждён. Avito вернул звонки за последние 24 часа."
+        ? "Доступ к CallTracking API подтверждён. Получены звонки за последние 24 часа."
         : "Доступ к CallTracking API подтверждён. За последние 24 часа звонков нет."
     };
   }
 
-  let imported = 0, skipped = 0, pages = 0;
-  const maxPagesPerRange = 100;
-
-  for (const range of ranges) {
-    let offset = 0;
-    let rangePages = 0;
-    let morePagesRemain = false;
-    while (rangePages < maxPagesPerRange) {
-      const calls = await fetchPage(offset, range);
-      pages++;
-      rangePages++;
-      if (!calls.length) break;
-
-      for (const item of calls) {
-        const callId = String(item?.callId ?? item?.call_id ?? item?.id ?? "");
-        if (!callId) { skipped++; continue; }
-
-        const existing = await getDoc(sql, "avito_calls", callId);
-        const phone = String(item?.buyerPhone || item?.buyer_phone || item?.phone || "").trim();
-        const talkDuration = Number(item?.talkDuration ?? item?.talk_duration ?? 0);
-        const itemId = item?.itemId ?? item?.item_id ?? null;
-        const callTime = item?.callTime || item?.call_time || item?.created_at || now.toISOString();
-        const mappedOwner = itemId == null ? null : (state.item_owner_map?.[String(itemId)] || null);
-        const ownerId = existing?.owner_id || mappedOwner;
-
-        const record = {
-          ...(existing || {}),
-          id: callId,
-          call_id: callId,
-          phone,
-          buyer_phone: phone,
-          seller_phone: String(item?.sellerPhone || item?.seller_phone || ""),
-          virtual_phone: String(item?.virtualPhone || item?.virtual_phone || ""),
-          ad_id: itemId == null ? null : String(itemId),
-          ad_title: itemId == null ? "Объявление не определено" : "Объявление №" + String(itemId),
-          occurred_at: callTime,
-          talk_duration: talkDuration,
-          waiting_duration: Number(item?.waitingDuration ?? item?.waiting_duration ?? 0),
-          status: talkDuration > 0 ? "answered" : "missed",
-          source: "avito_calltracking",
-          owner_id: ownerId,
-          unassigned: !ownerId,
-          account_id: null,
-          imported_at: existing?.imported_at || now.toISOString(),
-          updated_at: now.toISOString()
-        };
-
-        await putDoc(sql, "avito_calls", callId, record);
-        if (!existing) imported++;
-      }
-
-      if (calls.length < 100) break;
-      offset += calls.length;
-      if (rangePages >= maxPagesPerRange) {
-        morePagesRemain = true;
-        break;
-      }
-      await new Promise(resolve => setTimeout(resolve, 250));
+  let progress = state.sync_progress || null;
+  if (progress && (explicitFrom || explicitTo)) {
+    throw httpError("Историческая загрузка уже выполняется. Нажмите «Продолжить загрузку», чтобы закончить текущий период.", 409);
+  }
+  if (!progress) {
+    const requestedFrom = explicitFrom
+      ? new Date(explicitFrom + "T00:00:00.000Z")
+      : new Date(state.last_sync_at || (now.getTime() - 30 * 24 * 60 * 60 * 1000));
+    const requestedTo = explicitTo ? new Date(explicitTo + "T23:59:59.999Z") : now;
+    if (!Number.isFinite(requestedFrom.getTime()) || !Number.isFinite(requestedTo.getTime()) || requestedFrom > requestedTo || requestedTo > now) {
+      throw httpError("Проверьте даты исторической загрузки. Конец периода не может быть в будущем.", 400);
     }
-
-    if (morePagesRemain) {
-      throw httpError("Для одного временного периода найдено больше 10 000 звонков. Часть записей уже безопасно сохранена, повторите синхронизацию для продолжения.", 503);
+    const ranges = [];
+    let cursor = requestedFrom;
+    while (cursor <= requestedTo) {
+      const rangeEnd = new Date(Math.min(cursor.getTime() + 89 * 24 * 60 * 60 * 1000, requestedTo.getTime()));
+      ranges.push({ from: cursor.toISOString(), to: rangeEnd.toISOString() });
+      cursor = new Date(rangeEnd.getTime() + 1);
+      if (ranges.length > 40) throw httpError("Период слишком большой для одного задания. Разбейте его на части до 10 лет.", 400);
     }
+    progress = {
+      from: requestedFrom.toISOString(), to: requestedTo.toISOString(), ranges,
+      range_index: 0, offset: 0, imported_total: 0, pages_total: 0, skipped_total: 0,
+      history_mode: !!explicitFrom, started_at: now.toISOString()
+    };
+    state = { ...state, sync_progress: progress };
+    await putDoc(sql, "avito_view_state", stateId, state);
+  }
+  if (!Array.isArray(progress.ranges) || !progress.ranges.length) {
+    throw httpError("Сохранённое задание синхронизации повреждено. Обратитесь к руководителю.", 500);
   }
 
-  await putDoc(sql, "avito_view_state", stateId, {
-    ...state,
-    id: stateId,
-    last_sync_at: now.toISOString(),
-    last_sync_from: requestedFrom.toISOString(),
-    last_sync_count: imported,
-    updated_at: now.toISOString()
-  });
-  await addRecord(sql, "audit_log", {
-    entity_type: "avito_calltracking",
-    entity_id: stateId,
-    action: "sync",
-    actor_id: profile.id,
-    actor_role: profile.role,
-    occurred_at: now.toISOString(),
-    details: "Импортировано новых звонков: " + imported + "; страниц: " + pages + "; пропущено записей без ID: " + skipped
-  });
+  // Дневная статистика Avito содержит itemId + employeeId + date.
+  // Именно она позволяет назначать старые звонки по владельцу объявления на дату звонка.
+  const dayEmployeeMap = new Map();
+  let statsError = "";
+  let accountId = String(state.avito_account_id || "");
+  if (!accountId) {
+    try {
+      const selfResponse = await fetch("https://api.avito.ru/core/v1/accounts/self", {
+        headers: { "Authorization": "Bearer " + accessToken, "Accept": "application/json" },
+        signal: AbortSignal.timeout(15000)
+      });
+      if (selfResponse.ok) {
+        const selfData = await selfResponse.json();
+        accountId = String(selfData?.id || "");
+      } else statsError = "Не удалось получить ID корпоративного аккаунта для статистики сотрудников (HTTP " + selfResponse.status + ").";
+    } catch { statsError = "Не удалось получить ID корпоративного аккаунта для статистики сотрудников."; }
+  }
+  if (!accountId && !statsError) statsError = "Avito не вернул ID корпоративного аккаунта.";
+  const crmEmployeeMap = state.employee_profile_map || {};
+  const manualAdMap = state.item_owner_map_v2 || {};
+  let importedBatch = 0, skippedBatch = 0, pagesBatch = 0, mappingBatch = 0;
+  const maxPagesPerRun = 2;
+
+  while (progress.range_index < progress.ranges.length && pagesBatch < maxPagesPerRun) {
+    const range = progress.ranges[progress.range_index];
+    dayEmployeeMap.clear();
+    let statsAvailable = false;
+    if (accountId) {
+      try {
+        const statsResponse = await fetch("https://api.avito.ru/core/v1/accounts/" + encodeURIComponent(accountId) + "/calls/stats/", {
+          method: "POST",
+          headers: { "Authorization": "Bearer " + accessToken, "Content-Type": "application/json", "Accept": "application/json" },
+          body: JSON.stringify({ dateFrom: range.from.slice(0, 10), dateTo: range.to.slice(0, 10) }),
+          signal: AbortSignal.timeout(20000)
+        });
+        const statsRaw = await statsResponse.text();
+        let statsData = null;
+        try { statsData = statsRaw ? JSON.parse(statsRaw) : null; } catch {}
+        const statsApiError = statsData?.error;
+        const hasStatsApiError = statsApiError && (
+          (statsApiError.code !== undefined && Number(statsApiError.code) !== 0)
+          || (statsApiError.message && String(statsApiError.message).trim())
+        );
+        if (statsResponse.ok && !hasStatsApiError) {
+          const rows = statsData?.result?.items || statsData?.items || [];
+          for (const row of (Array.isArray(rows) ? rows : [])) {
+            const itemId = String(row?.itemId ?? row?.item_id ?? "");
+            const employeeId = String(row?.employeeId ?? row?.employee_id ?? "");
+            if (!itemId || itemId === "0" || !employeeId) continue;
+            for (const day of (Array.isArray(row?.days) ? row.days : [])) {
+              const date = String(day?.date || "").slice(0, 10);
+              if (!date || Number(day?.calls || 0) <= 0) continue;
+              const key = date + "|" + itemId;
+              if (!dayEmployeeMap.has(key)) dayEmployeeMap.set(key, new Set());
+              dayEmployeeMap.get(key).add(employeeId);
+            }
+          }
+          statsAvailable = true;
+        } else {
+          statsError = "Статистика сотрудников Avito недоступна" + (statsResponse.status ? " (HTTP " + statsResponse.status + ")" : "") + ". Звонки будут сохранены без автоматического ответственного до повторной синхронизации.";
+        }
+      } catch {
+        statsError = "Не удалось получить дневную статистику сотрудников Avito. Звонки будут сохранены без автоматического ответственного до повторной синхронизации.";
+      }
+    }
+
+    const lastRequestAt = Date.parse(state.last_calltracking_request_at || "");
+    const waitMs = Number.isFinite(lastRequestAt) ? Math.max(0, 12500 - (Date.now() - lastRequestAt)) : 0;
+    if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
+    const calls = await fetchPage(progress.offset, range);
+    const requestedAt = new Date().toISOString();
+    state = { ...state, last_calltracking_request_at: requestedAt, avito_account_id: accountId || state.avito_account_id || null };
+    await putDoc(sql, "avito_view_state", stateId, state);
+    pagesBatch++;
+    progress.pages_total++;
+    if (!calls.length) {
+      progress.range_index++;
+      progress.offset = 0;
+      state = { ...state, sync_progress: progress };
+      await putDoc(sql, "avito_view_state", stateId, state);
+      continue;
+    }
+
+    for (const item of calls) {
+      const callId = String(item?.callId ?? item?.call_id ?? item?.id ?? "");
+      if (!callId) { skippedBatch++; progress.skipped_total++; continue; }
+      const existing = await getDoc(sql, "avito_calls", callId);
+      const phone = String(item?.buyerPhone || item?.buyer_phone || item?.phone || "").trim();
+      const talkDuration = Number(item?.talkDuration ?? item?.talk_duration ?? 0);
+      const itemId = item?.itemId ?? item?.item_id ?? null;
+      const callTime = String(item?.callTime || item?.call_time || item?.created_at || now.toISOString());
+      const dateKey = callTime.slice(0, 10);
+      const employeeIds = itemId == null ? null : dayEmployeeMap.get(dateKey + "|" + String(itemId));
+      const resolvedEmployeeId = employeeIds && employeeIds.size === 1 && !employeeIds.has("0")
+        ? [...employeeIds][0] : null;
+      const resolvedOwnerId = resolvedEmployeeId ? String(crmEmployeeMap[resolvedEmployeeId] || "") : "";
+      const oldManual = existing?.owner_id && existing?.assignment_source !== "avito_stats_daily";
+      const autoOwnerCanRefresh = existing?.assignment_source === "avito_stats_daily";
+      const manualAd = itemId == null ? null : manualAdMap[String(itemId)];
+      const manualAdOwner = manualAd && Date.parse(callTime) >= Date.parse(manualAd.valid_from || "9999-12-31T00:00:00.000Z")
+        ? String(manualAd.profile_id || "") : "";
+      let ownerId = oldManual ? existing.owner_id : (resolvedOwnerId || (autoOwnerCanRefresh ? "" : existing?.owner_id) || manualAdOwner || null);
+      let assignmentSource = oldManual ? (existing.assignment_source || "manual") : (resolvedOwnerId ? "avito_stats_daily" : (manualAdOwner ? "manual_ad_mapping" : (existing?.assignment_source || null)));
+      if (resolvedOwnerId) mappingBatch++;
+      const record = {
+        ...(existing || {}),
+        id: callId, call_id: callId, phone, buyer_phone: phone,
+        seller_phone: String(item?.sellerPhone || item?.seller_phone || ""),
+        virtual_phone: String(item?.virtualPhone || item?.virtual_phone || ""),
+        ad_id: itemId == null ? null : String(itemId),
+        ad_title: itemId == null ? "Объявление не определено" : "Объявление №" + String(itemId),
+        occurred_at: callTime, talk_duration: talkDuration,
+        waiting_duration: Number(item?.waitingDuration ?? item?.waiting_duration ?? 0),
+        status: talkDuration > 0 ? "answered" : "missed",
+        source: "avito_calltracking", owner_id: ownerId,
+        unassigned: !ownerId, avito_employee_id: resolvedEmployeeId,
+        assignment_source: assignmentSource,
+        assignment_confidence: resolvedEmployeeId && resolvedOwnerId ? "daily_stats" : (manualAdOwner ? "manual" : "unresolved"),
+        account_id: null, imported_at: existing?.imported_at || now.toISOString(),
+        updated_at: now.toISOString()
+      };
+      await putDoc(sql, "avito_calls", callId, record);
+      if (!existing) { importedBatch++; progress.imported_total++; }
+    }
+
+    if (calls.length < 100) {
+      progress.range_index++;
+      progress.offset = 0;
+    } else {
+      progress.offset += calls.length;
+    }
+    state = { ...state, sync_progress: progress };
+    await putDoc(sql, "avito_view_state", stateId, state);
+  }
+
+  const complete = progress.range_index >= progress.ranges.length;
+  if (complete) {
+    const completedAt = new Date().toISOString();
+    const nextState = { ...state, id: stateId, updated_at: completedAt };
+    delete nextState.sync_progress;
+    if (Date.parse(progress.to) >= Date.now() - 24 * 60 * 60 * 1000) nextState.last_sync_at = completedAt;
+    nextState.last_sync_from = progress.from;
+    nextState.last_sync_count = progress.imported_total;
+    if (progress.history_mode) nextState.last_history_import = { from: progress.from, to: progress.to, completed_at: completedAt, imported: progress.imported_total };
+    await putDoc(sql, "avito_view_state", stateId, nextState);
+    await addRecord(sql, "audit_log", {
+      entity_type: "avito_calltracking", entity_id: stateId, action: progress.history_mode ? "history_import" : "sync",
+      actor_id: profile.id, actor_role: profile.role, occurred_at: completedAt,
+      details: "Импортировано новых звонков: " + progress.imported_total + "; страниц: " + progress.pages_total + "; пропущено без ID: " + progress.skipped_total
+    });
+    return {
+      ok: true, connected: true, has_more: false, imported: importedBatch,
+      imported_total: progress.imported_total, pages: progress.pages_total,
+      skipped: progress.skipped_total, mapped_batch: mappingBatch,
+      synced_from: progress.from, synced_to: progress.to,
+      mapping_warning: statsError || "",
+      message: "Загрузка завершена. Новых звонков: " + progress.imported_total + ". Автоматически сопоставлено в этой порции: " + mappingBatch + "." + (statsError ? " " + statsError : "")
+    };
+  }
 
   return {
-    ok: true,
-    connected: true,
-    imported,
-    pages,
-    skipped,
-    synced_from: requestedFrom.toISOString(),
-    synced_to: now.toISOString(),
-    message: imported
-      ? "Синхронизация завершена. Новых звонков: " + imported + "."
-      : "Синхронизация завершена. Новых звонков за выбранный период не найдено."
+    ok: true, connected: true, has_more: true, imported: importedBatch,
+    imported_total: progress.imported_total, pages: progress.pages_total,
+    skipped: progress.skipped_total, mapped_batch: mappingBatch,
+    progress: { current_range: progress.range_index + 1, total_ranges: progress.ranges.length, offset: progress.offset, from: progress.from, to: progress.to },
+    mapping_warning: statsError || "",
+    message: "Порция обработана. Продолжаем загрузку истории."
   };
 }
+
 async function avitoApiConnectionCheck(sql, profile) {
   if (!isLeader(profile)) throw httpError("Проверять подключение Авито может только руководитель или БОСС.", 403);
 
