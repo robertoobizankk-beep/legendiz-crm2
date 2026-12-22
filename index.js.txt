@@ -1906,7 +1906,7 @@ async function getAvitoCredentials() {
 async function avitoCallTrackingRun(sql, profile, input, mode) {
   if (!isLeader(profile)) throw httpError("Подключать и синхронизировать корпоративный Avito может только руководитель или БОСС.", 403);
 
-  const { clientId, clientSecret } = await getAvitoCredentials(sql);
+  const { clientId, clientSecret } = await getAvitoCredentials();
   if (!clientId || !clientSecret) throw httpError("Задайте AVITO_CLIENT_ID и AVITO_CLIENT_SECRET в переменных окружения Cloud Function.", 503);
 
   const describeAvitoError = value => {
@@ -2180,7 +2180,7 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
 async function avitoApiConnectionCheck(sql, profile) {
   if (!isLeader(profile)) throw httpError("Проверять подключение Авито может только руководитель или БОСС.", 403);
 
-  const { clientId, clientSecret } = await getAvitoCredentials(sql);
+  const { clientId, clientSecret } = await getAvitoCredentials();
   if (!clientId || !clientSecret) throw httpError("Задайте AVITO_CLIENT_ID и AVITO_CLIENT_SECRET в переменных окружения Cloud Function.", 503);
 
   const timeoutMs = 15000;
@@ -2248,7 +2248,7 @@ async function avitoApiConnectionCheck(sql, profile) {
 
 async function avitoApiDiagnostics(sql, profile) {
   if (!isLeader(profile)) throw httpError("Проверять доступы Авито может только руководитель или БОСС.", 403);
-  const { clientId, clientSecret } = await getAvitoCredentials(sql);
+  const { clientId, clientSecret } = await getAvitoCredentials();
   if (!clientId || !clientSecret) throw httpError("Задайте AVITO_CLIENT_ID и AVITO_CLIENT_SECRET в переменных окружения Cloud Function.", 503);
   let tokenResponse;
   try {
