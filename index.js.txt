@@ -2213,12 +2213,12 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
       const manualAd = itemId == null ? null : manualAdMap[String(itemId)];
       const manualAdOwner = manualAd && Date.parse(callTime) >= Date.parse(manualAd.valid_from || "9999-12-31T00:00:00.000Z")
         ? String(manualAd.profile_id || "") : "";
-      let ownerId = oldManual ? existing.owner_id : (resolvedOwnerId || existing?.owner_id || manualAdOwner || null);
-      let assignmentSource = oldManual ? (existing.assignment_source || "manual") : (resolvedOwnerId ? "avito_stats_daily" : (manualAdOwner ? "manual_ad_mapping" : (existing?.assignment_source || null)));
+      let ownerId = oldManual ? existing.owner_id : (manualAdOwner || resolvedOwnerId || existing?.owner_id || null);
+      let assignmentSource = oldManual ? (existing.assignment_source || "manual") : (manualAdOwner ? "manual_ad_mapping" : (resolvedOwnerId ? "avito_stats_daily" : (existing?.assignment_source || null)));
       const assignmentConfidence = oldManual
         ? (existing.assignment_confidence || "manual")
-        : (resolvedOwnerId ? "daily_stats" : (manualAdOwner ? "manual" : (existing.assignment_confidence || "unresolved")));
-      if (resolvedOwnerId && !oldManual) mappingBatch++;
+        : (manualAdOwner ? "manual" : (resolvedOwnerId ? "daily_stats" : (existing.assignment_confidence || "unresolved")));
+      if (resolvedOwnerId && !oldManual && !manualAdOwner) mappingBatch++;
       const record = {
         ...(existing || {}),
         id: callId, call_id: callId, phone, buyer_phone: phone,
