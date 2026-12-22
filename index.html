@@ -365,7 +365,7 @@ th,td{padding:10px 9px}
 <section id="tab-reports" class="hidden"><div id="cashBox"></div><div id="deptBox"></div><div class="panel"><div class="toolbar"><h2>Итоги периода</h2><select id="period" onchange="renderReports()"><option value="day">Сегодня</option><option value="week" selected>Эта неделя</option><option value="month">Этот месяц</option><option value="all">Всё время</option></select><input id="fromDate" type="date" onchange="renderReports()"><input id="toDate" type="date" onchange="renderReports()"><button class="primary right" id="exportReportBtn" onclick="exportReport()">Скачать Excel</button></div><div id="reportContent"></div></div><div class="panel" id="aiAnalyticsBox"><div class="toolbar"><div><h3>ИИ-аналитик руководителя</h3><span class="muted">Анализ агрегированных показателей отделов</span></div><button class="primary right" id="aiAnalyticsBtn" onclick="runAiAnalytics()">Подготовить анализ</button></div><div class="subtle">ИИ получит сводные показатели за выбранный период, без имён клиентов, телефонов и переписки.</div><div id="aiAnalyticsOutput" class="task" style="white-space:pre-wrap">Нажмите «Подготовить анализ», чтобы получить выводы и рекомендации.</div></div><div class="panel" id="aiRejectionBox"><div class="toolbar"><div><h3>AI-анализ причин отказов</h3><span class="muted">Только заполненные причины отказов за выбранный период</span></div><button class="primary right" id="aiRejectionBtn" onclick="runAiRejectionAnalysis()">Анализировать отказы</button></div><div class="ai-rejection-period"><label for="aiRejectionPreset">Период анализа</label><select id="aiRejectionPreset" onchange="setAiRejectionPeriod(this.value)"><option value="month" selected>Текущий месяц</option><option value="prev">Прошлый месяц</option><option value="week">Последние 7 дней</option><option value="custom">Произвольный период</option></select><label for="aiRejectionFrom">С</label><input id="aiRejectionFrom" type="date"><label for="aiRejectionTo">По</label><input id="aiRejectionTo" type="date"></div><div id="aiRejectionOutput" class="task" style="white-space:pre-wrap">AI сгруппирует реальные причины отказов и предложит действия.</div></div></section>
 
 <section id="tab-avito" class="hidden"><div class="panel">
-<div class="toolbar"><div><h2>Авито-Трек</h2><p class="muted">Одно корпоративное подключение Avito. Звонки распределяются по ID объявлений; нераспознанные остаются в общем списке.</p></div><div class="row right" style="gap:8px;flex-wrap:wrap"><button id="avitoCheckBtn" onclick="runAvitoCallTracking('check')" class="hidden">Подключить / проверить API</button><button id="avitoSyncBtn" class="primary hidden" onclick="runAvitoCallTracking('sync')">Синхронизировать звонки</button></div></div>
+<div class="toolbar"><div><h2>Авито-Трек</h2><p class="muted">Одно корпоративное подключение Avito. Звонки распределяются по ID объявлений; нераспознанные остаются в общем списке.</p></div><div class="row right" style="gap:8px;flex-wrap:wrap"><button id="avitoCheckBtn" onclick="runAvitoCallTracking('check')" class="hidden">Подключить / проверить API</button><button id="avitoDiagnosticsBtn" onclick="runAvitoApiDiagnostics()" class="hidden">Проверить остальные API</button><button id="avitoSyncBtn" class="primary hidden" onclick="runAvitoCallTracking('sync')">Синхронизировать звонки</button></div></div>
 <div class="panel avito-credentials-panel" id="avitoCredentialsPanel" style="margin-top:12px"><div class="toolbar"><div><h3>Подключение корпоративного аккаунта</h3><p class="muted">Ключи хранятся на сервере в зашифрованном виде. Значения не передаются обратно в браузер.</p></div><span id="avitoCredentialStatus" class="muted">Проверяем настройки…</span></div><div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:10px"><label>Client ID<input id="avitoClientIdInput" autocomplete="off" spellcheck="false" placeholder="Вставьте Client ID"></label><label>Client Secret<input id="avitoClientSecretInput" type="password" autocomplete="new-password" placeholder="Вставьте Client Secret"></label></div><p class="muted" id="avitoCredentialHint">Сохранённые значения маскируются. Чтобы заменить ключи, введите оба значения заново.</p><div class="row" style="gap:8px;flex-wrap:wrap"><button class="primary" id="avitoCredentialsSaveBtn" onclick="saveAvitoCredentials()">Сохранить ключи</button><button id="avitoCredentialsTestBtn" onclick="runAvitoCallTracking('check')">Проверить подключение</button></div></div><div class="grid avito-stats" id="avitoStats"></div><div id="avitoIntegrationNotice" class="avito-notice"></div>
 <div class="toolbar avito-filters"><select id="avitoEmployeeFilter" onchange="renderAvito()"><option value="">Все сотрудники</option></select><select id="avitoCallFilter" onchange="renderAvito()"><option value="">Все звонки</option><option value="missed">Пропущенные</option><option value="answered">Отвеченные</option></select><input id="avitoSearch" placeholder="Поиск по телефону или объявлению" oninput="renderAvito()"></div>
 <h3 class="avito-subhead">Служебные записи аккаунтов</h3><p class="muted">Старые тестовые записи. Они не подключают Avito и не влияют на корпоративную синхронизацию.</p><div id="avitoAccounts" class="avito-account-list"></div>
@@ -894,6 +894,20 @@ async function runAvitoCallTracking(mode){
  }catch(e){alert(e.message||'Не удалось выполнить запрос к Avito.');}
  finally{if(check)check.disabled=false;if(sync)sync.disabled=false;if(active&&original)active.textContent=original;}
 }
+async function runAvitoApiDiagnostics(){
+ const btn=$('avitoDiagnosticsBtn');if(btn)btn.disabled=true;
+ const original=btn?btn.textContent:'';if(btn)btn.textContent='Проверяем доступы…';
+ try{
+  const result=await ydbCall({op:'avito_api_diagnostics'});
+  const nl=String.fromCharCode(10);
+  const lines=(result.results||[]).map(x=>{
+   const state=x.ok===null?'НЕ ПРОВЕРЕН':x.ok?'ДОСТУП ЕСТЬ':'НЕТ ДОСТУПА';
+   return state+' · '+x.label+(x.http_status?' · HTTP '+x.http_status:'')+(x.message?nl+'  '+x.message:'');
+  });
+  alert('Диагностика Avito · '+(result.account_id?'аккаунт '+result.account_id:'ID аккаунта не получен')+nl+nl+lines.join(nl+nl)+nl+nl+(result.message||''));
+ }catch(e){alert(e.message||'Не удалось проверить доступы Avito.');}
+ finally{if(btn){btn.disabled=false;btn.textContent=original||'Проверить остальные API';}}
+}
 async function loadAvito(){if(!profile)return;$('avitoAccounts').innerHTML='<p class="muted">Загружаем аккаунты…</p>';try{avitoData=await ydbCall({op:'avito_all'});renderAvito();if(avitoData.can_view_all)loadAvitoCredentials()}catch(e){$('avitoAccounts').innerHTML='<p class="muted">Не удалось загрузить Авито-Трек: '+esc(e.message||e)+'</p>'}}
 async function loadAvitoCredentials(){
  const panel=$('avitoCredentialsPanel');if(!panel)return;
@@ -929,6 +943,7 @@ function renderAvito(){
  $('avitoIntegrationNotice').textContent=avitoData.integration_message||'Звонки появятся после подключения официальной синхронизации Avito.';
  const credentialsPanel=$('avitoCredentialsPanel');if(credentialsPanel)credentialsPanel.classList.toggle('hidden',!leader);
  const checkBtn=$('avitoCheckBtn'),syncBtn=$('avitoSyncBtn');
+ const diagnosticsBtn=$('avitoDiagnosticsBtn');if(diagnosticsBtn)diagnosticsBtn.classList.toggle('hidden',!leader);
  if(checkBtn)checkBtn.classList.toggle('hidden',!leader);
  if(syncBtn)syncBtn.classList.toggle('hidden',!leader);
 
