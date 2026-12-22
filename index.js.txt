@@ -1933,14 +1933,44 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
   }
 
   const tokenRaw = await tokenResponse.text();
-  let tokenData = {};
-  try { tokenData = tokenRaw ? JSON.parse(tokenRaw) : {}; } catch {}
+  const tokenContentType = String(tokenResponse.headers.get("content-type") || "не указан");
+  let tokenData = null;
+  let tokenJsonError = "";
+  try { tokenData = tokenRaw ? JSON.parse(tokenRaw) : null; }
+  catch (error) { tokenJsonError = String(error?.message || "ошибка разбора JSON"); }
+
   if (!tokenResponse.ok) {
     const detail = describeAvitoError(tokenData?.error || tokenData?.message || tokenData);
-    throw httpError("Авторизация Авито отклонена (HTTP " + tokenResponse.status + ")." + (detail ? " Причина: " + detail.slice(0, 240) : " Проверьте Client ID, Client Secret и доступ приложения."), 502);
+    throw httpError(
+      "Авторизация Авито отклонена (HTTP " + tokenResponse.status + ", Content-Type: " + tokenContentType + ")." +
+      (detail ? " Причина: " + detail.slice(0, 240) : " Проверьте Client ID, Client Secret и тип ключей приложения."),
+      502
+    );
   }
+
   const accessToken = String(tokenData?.access_token || "");
-  if (!accessToken) throw httpError("Авито ответило успешно, но не вернуло access_token. Проверьте настройки приложения.", 502);
+  if (!accessToken) {
+    const responseKeys = tokenData && typeof tokenData === "object" && !Array.isArray(tokenData)
+      ? Object.keys(tokenData).filter(key => !/token|secret|password|key|auth/i.test(key)).join(", ")
+      : "";
+    const safeBody = !tokenData
+      ? tokenRaw.replace(/<[^>]*>/g, " ").replace(/\\s+/g, " ").trim().slice(0, 180)
+      : "";
+    const details = [
+      "HTTP 200",
+      "Content-Type: " + tokenContentType,
+      tokenRaw ? "Размер ответа: " + tokenRaw.length + " байт" : "Тело ответа пустое",
+      responseKeys ? "Поля ответа: " + responseKeys : "",
+      tokenJsonError ? "Ответ не является JSON: " + tokenJsonError : "",
+      safeBody ? "Начало ответа (без HTML-разметки): " + safeBody : ""
+    ].filter(Boolean).join("; ");
+    throw httpError(
+      "Avito вернул успешный HTTP-статус, но тело ответа не содержит access_token. " +
+      details +
+      ". Проверьте, что AVITO_CLIENT_ID и AVITO_CLIENT_SECRET относятся к API Авито для бизнеса (client_credentials), а не к другому продукту или приложению.",
+      502
+    );
+  }
 
   const stateId = "corporate_calltracking";
   const state = await getDoc(sql, "avito_view_state", stateId) || {};
