@@ -1895,37 +1895,7 @@ async function deliverOverduePushes(sql) {
 
 
 
-function avitoEncryptionKey() {
-  const master = String(process.env.AVITO_CONFIG_ENCRYPTION_KEY || "");
-  if (master.length < 32) throw httpError("Для защищённого хранения ключей Авито задайте в Cloud Function переменную AVITO_CONFIG_ENCRYPTION_KEY (не менее 32 символов).", 503);
-  return createHash("sha256").update(master).digest();
-}
-
-function encryptAvitoSecret(value) {
-  const key = avitoEncryptionKey();
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  const encrypted = Buffer.concat([cipher.update(String(value), "utf8"), cipher.final()]);
-  return { version: 1, iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: encrypted.toString("base64") };
-}
-
-function decryptAvitoSecret(payload) {
-  if (!payload || payload.version !== 1) return "";
-  const decipher = createDecipheriv("aes-256-gcm", avitoEncryptionKey(), Buffer.from(payload.iv, "base64"));
-  decipher.setAuthTag(Buffer.from(payload.tag, "base64"));
-  return Buffer.concat([decipher.update(Buffer.from(payload.data, "base64")), decipher.final()]).toString("utf8");
-}
-
-async function getAvitoCredentials(sql) {
-  const saved = await getDoc(sql, "avito_view_state", "avito_credentials");
-  if (saved?.client_id_encrypted && saved?.client_secret_encrypted) {
-    try {
-      return { clientId: decryptAvitoSecret(saved.client_id_encrypted), clientSecret: decryptAvitoSecret(saved.client_secret_encrypted), source: "crm" };
-    } catch (error) {
-      console.error("Avito credentials decryption failed:", error?.message || error);
-      throw httpError("Не удалось расшифровать сохранённые ключи Авито. Проверьте AVITO_CONFIG_ENCRYPTION_KEY.", 503);
-    }
-  }
+async function getAvitoCredentials() {
   return {
     clientId: String(process.env.AVITO_CLIENT_ID || "").trim(),
     clientSecret: String(process.env.AVITO_CLIENT_SECRET || "").trim(),
@@ -1933,54 +1903,11 @@ async function getAvitoCredentials(sql) {
   };
 }
 
-async function avitoSettingsGet(sql, profile) {
-  if (!isLeader(profile)) throw httpError("Настройки Авито доступны только руководителю и БОССу.", 403);
-  const saved = await getDoc(sql, "avito_view_state", "avito_credentials");
-  const envReady = Boolean(process.env.AVITO_CLIENT_ID && process.env.AVITO_CLIENT_SECRET);
-  return {
-    ok: true,
-    configured: Boolean(saved?.client_id_encrypted && saved?.client_secret_encrypted) || envReady,
-    source: saved?.client_id_encrypted ? "crm" : (envReady ? "environment" : "none"),
-    client_id_hint: saved?.client_id_hint || (envReady ? String(process.env.AVITO_CLIENT_ID).slice(0, 4) + "••••" : ""),
-    updated_at: saved?.updated_at || null,
-    encryption_ready: String(process.env.AVITO_CONFIG_ENCRYPTION_KEY || "").length >= 32
-  };
-}
-
-async function avitoSettingsSave(sql, profile, input) {
-  if (!isLeader(profile)) throw httpError("Настройки Авито доступны только руководителю и БОССу.", 403);
-  const clientId = String(input.client_id || "").trim();
-  const clientSecret = String(input.client_secret || "").trim();
-  if (!clientId || !clientSecret) throw httpError("Заполните Client ID и Client Secret. Для сохранения нужно указать оба значения.", 400);
-  if (clientId.length > 500 || clientSecret.length > 2000) throw httpError("Проверьте длину ключей Авито.", 400);
-  const encryptedId = encryptAvitoSecret(clientId);
-  const encryptedSecret = encryptAvitoSecret(clientSecret);
-  const now = new Date().toISOString();
-  await putDoc(sql, "avito_view_state", "avito_credentials", {
-    id: "avito_credentials",
-    client_id_encrypted: encryptedId,
-    client_secret_encrypted: encryptedSecret,
-    client_id_hint: clientId.slice(0, 4) + "••••",
-    updated_at: now,
-    updated_by: profile.id
-  });
-  await addRecord(sql, "audit_log", {
-    entity_type: "avito_credentials",
-    entity_id: "avito_credentials",
-    action: "credentials_updated",
-    actor_id: profile.id,
-    actor_role: profile.role,
-    occurred_at: now,
-    details: "Обновлены корпоративные ключи Avito; значения в журнал не записываются."
-  });
-  return { ok: true, configured: true, client_id_hint: clientId.slice(0, 4) + "••••", updated_at: now, message: "Ключи Авито сохранены в CRM в зашифрованном виде." };
-}
-
 async function avitoCallTrackingRun(sql, profile, input, mode) {
   if (!isLeader(profile)) throw httpError("Подключать и синхронизировать корпоративный Avito может только руководитель или БОСС.", 403);
 
-  const { clientId, clientSecret } = await getAvitoCredentials(sql);
-  if (!clientId || !clientSecret) throw httpError("Сначала укажите Client ID и Client Secret в настройках Авито-Трек.", 503);
+  const { clientId, clientSecret } = await getAvitoCredentials();
+  if (!clientId || !clientSecret) throw httpError("Задайте AVITO_CLIENT_ID и AVITO_CLIENT_SECRET в переменных окружения Cloud Function.", 503);
 
   const describeAvitoError = value => {
     if (value == null || value === "") return "";
@@ -2253,8 +2180,8 @@ async function avitoCallTrackingRun(sql, profile, input, mode) {
 async function avitoApiConnectionCheck(sql, profile) {
   if (!isLeader(profile)) throw httpError("Проверять подключение Авито может только руководитель или БОСС.", 403);
 
-  const { clientId, clientSecret } = await getAvitoCredentials(sql);
-  if (!clientId || !clientSecret) throw httpError("Сначала укажите Client ID и Client Secret в настройках Авито-Трек.", 503);
+  const { clientId, clientSecret } = await getAvitoCredentials();
+  if (!clientId || !clientSecret) throw httpError("Задайте AVITO_CLIENT_ID и AVITO_CLIENT_SECRET в переменных окружения Cloud Function.", 503);
 
   const timeoutMs = 15000;
   let tokenResponse;
@@ -2315,6 +2242,172 @@ async function avitoApiConnectionCheck(sql, profile) {
     expires_in: Number(tokenData?.expires_in || 0),
     checked_at: new Date().toISOString(),
     message: "Авторизация Авито подтверждена. Секреты и токен не возвращаются в CRM."
+  };
+}
+
+
+async function avitoApiDiagnostics(sql, profile) {
+  if (!isLeader(profile)) throw httpError("Проверять доступы Авито может только руководитель или БОСС.", 403);
+  const { clientId, clientSecret } = await getAvitoCredentials();
+  if (!clientId || !clientSecret) throw httpError("Задайте AVITO_CLIENT_ID и AVITO_CLIENT_SECRET в переменных окружения Cloud Function.", 503);
+  let tokenResponse;
+  try {
+    tokenResponse = await fetch("https://api.avito.ru/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json" },
+      body: new URLSearchParams({ grant_type: "client_credentials", client_id: clientId, client_secret: clientSecret }),
+      signal: AbortSignal.timeout(15000)
+    });
+  } catch { throw httpError("Не удалось связаться с сервером авторизации Авито.", 502); }
+  if (!tokenResponse.ok) throw httpError("Авито отклонило авторизацию (HTTP " + tokenResponse.status + "). Проверьте ключи приложения.", 502);
+  let tokenData;
+  try { tokenData = await tokenResponse.json(); } catch { throw httpError("Авито вернул некорректный ответ авторизации.", 502); }
+  const accessToken = String(tokenData?.access_token || "");
+  if (!accessToken) throw httpError("Авито не вернул access_token.", 502);
+
+  const results = [];
+  const request = async (key, label, path, method = "GET", body = null, extraHeaders = {}) => {
+    try {
+      const response = await fetch("https://api.avito.ru" + path, {
+        method,
+        headers: { "Authorization": "Bearer " + accessToken, "Accept": "application/json", ...(body ? { "Content-Type": "application/json" } : {}), ...extraHeaders },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(20000)
+      });
+      const raw = await response.text();
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch {}
+      const message = data?.error?.message || data?.message || data?.error_description || "";
+      results.push({ key, label, ok: response.ok, http_status: response.status, message: String(message).slice(0, 180) });
+      return { ok: response.ok, status: response.status, data };
+    } catch (error) {
+      results.push({ key, label, ok: false, http_status: 0, message: error?.name === "TimeoutError" ? "Тайм-аут запроса" : "Сетевая ошибка" });
+      return { ok: false, status: 0, data: null };
+    }
+  };
+
+  const now = new Date();
+  const dateTo = now.toISOString().slice(0, 10);
+  const dateFromDate = new Date(now.getTime() - 6 * 86400000);
+  const dateFrom = dateFromDate.toISOString().slice(0, 10);
+  const callDateFrom = new Date(now.getTime() - 7 * 86400000).toISOString();
+  const self = await request("user_info", "Информация о корпоративном аккаунте", "/core/v1/accounts/self");
+  const userId = self.ok ? String(self.data?.id || "") : "";
+  await request("account_hierarchy", "Статус в иерархии аккаунтов", "/checkAhUserV2");
+  const hierarchy = await request("account_hierarchy_info", "Информация об иерархии", "/getAhInfoV1");
+  const employeesResponse = hierarchy.ok
+    ? await request("hierarchy_employees", "Список сотрудников иерархии", "/getEmployeesV1")
+    : { ok: false, data: null };
+
+  const employeesRaw = employeesResponse.data?.employees
+    || employeesResponse.data?.result?.employees
+    || employeesResponse.data?.result
+    || employeesResponse.data;
+  const employees = Array.isArray(employeesRaw) ? employeesRaw : [];
+  const employeeMap = new Map();
+  for (const employee of employees) {
+    const id = String(employee?.employeeId ?? employee?.employee_id ?? employee?.id ?? "");
+    if (id) employeeMap.set(id, String(employee?.name || employee?.fullName || employee?.email || ("Сотрудник " + id)));
+  }
+  const employeeResult = results.find(item => item.key === "hierarchy_employees");
+  if (employeeResult?.ok) employeeResult.message = "Получено сотрудников: " + employees.length + (employees.length ? ". Список доступен для сопоставления." : ". Проверьте структуру ответа и доступ к иерархии.");
+
+  const items = await request("items", "Список объявлений корпоративного аккаунта", "/core/v1/items?status=active&per_page=5&page=1");
+  const statsResponse = userId
+    ? await request("calls_stats", "Агрегированная статистика звонков по объявлениям и сотрудникам", "/core/v1/accounts/" + encodeURIComponent(userId) + "/calls/stats/", "POST", { dateFrom, dateTo })
+    : { ok: false, data: null };
+  if (!userId) results.push({ key: "calls_stats", label: "Агрегированная статистика звонков по объявлениям и сотрудникам", ok: false, http_status: 0, message: "Не удалось получить ID главного аккаунта." });
+
+  const callTrackingResponse = await request(
+    "calltracking_calls_sample",
+    "Примеры звонков CallTracking за 7 дней",
+    "/calltracking/v1/getCalls/",
+    "POST",
+    { dateTimeFrom: callDateFrom, dateTimeTo: now.toISOString(), limit: 100, offset: 0 }
+  );
+
+  // Статистика Авито агрегирована по дням, но содержит пару itemId + employeeId.
+  // Сопоставляем только однозначные пары и ничего не переназначаем в аккаунте.
+  const statsRaw = statsResponse.data?.result?.items
+    || statsResponse.data?.items
+    || statsResponse.data?.result
+    || [];
+  const statsItems = Array.isArray(statsRaw) ? statsRaw : [];
+  const itemEmployees = new Map();
+  for (const row of statsItems) {
+    const itemId = String(row?.itemId ?? row?.item_id ?? "");
+    const employeeId = String(row?.employeeId ?? row?.employee_id ?? "");
+    if (!itemId || !employeeId) continue;
+    if (!itemEmployees.has(itemId)) itemEmployees.set(itemId, new Set());
+    itemEmployees.get(itemId).add(employeeId);
+  }
+
+  const callRaw = callTrackingResponse.data?.calls
+    || callTrackingResponse.data?.result?.calls
+    || (Array.isArray(callTrackingResponse.data) ? callTrackingResponse.data : []);
+  const calls = Array.isArray(callRaw) ? callRaw : [];
+  const callTrackingError = callTrackingResponse.data?.error;
+  const callTrackingHasApiError = callTrackingError && (
+    (callTrackingError.code !== undefined && Number(callTrackingError.code) !== 0)
+    || (callTrackingError.message && String(callTrackingError.message).trim())
+  );
+  let withItemId = 0, mappedCalls = 0, noItemId = 0, noStatsMatch = 0, ambiguous = 0, employeeNotInHierarchy = 0;
+  const examples = [];
+  if (calls.length && !callTrackingHasApiError) {
+    for (const call of calls) {
+      const itemId = String(call?.itemId ?? call?.item_id ?? "");
+      if (!itemId) { noItemId++; continue; }
+      withItemId++;
+      const ids = itemEmployees.get(itemId);
+      if (!ids || !ids.size) { noStatsMatch++; continue; }
+      const positiveIds = [...ids].filter(id => id !== "0");
+      if (positiveIds.length !== 1 || ids.has("0")) { ambiguous++; continue; }
+      const employeeId = positiveIds[0];
+      mappedCalls++;
+      const employeeName = employeeMap.get(employeeId);
+      if (!employeeName) employeeNotInHierarchy++;
+      if (examples.length < 8 && !examples.some(example => example.item_id === itemId)) {
+        examples.push({ item_id: itemId, employee_id: employeeId, employee_name: employeeName || "Не найден в списке сотрудников" });
+      }
+    }
+  }
+  let linkOk = null;
+  let linkMessage = "";
+  if (!callTrackingResponse.ok || !statsResponse.ok) {
+    linkOk = false;
+    linkMessage = "Не удалось получить одновременно звонки CallTracking и статистику по сотрудникам. Сопоставление не подтверждено.";
+  } else if (callTrackingHasApiError) {
+    linkOk = false;
+    linkMessage = "CallTracking вернул ошибку API: " + String(callTrackingError?.message || "код " + callTrackingError?.code).slice(0, 150);
+  } else if (!calls.length) {
+    linkOk = null;
+    linkMessage = "API доступны, но за последние 7 дней не получено ни одного звонка. Проверить связь звонка с сотрудником пока невозможно.";
+  } else if (!statsItems.length) {
+    linkOk = false;
+    linkMessage = "Звонки получены (" + calls.length + "), но статистика не вернула пары itemId + employeeId.";
+  } else {
+    linkOk = mappedCalls > 0 && employeeMap.size > 0 && employeeNotInHierarchy === 0;
+    linkMessage = "Звонков в выборке: " + calls.length + "; с itemId: " + withItemId + "; предварительно сопоставлено объявлению сотрудника по агрегированной статистике: " + mappedCalls + "; без itemId: " + noItemId + "; нет совпадения в статистике: " + noStatsMatch + "; неоднозначных: " + ambiguous + "; employeeId не найден в иерархии: " + employeeNotInHierarchy + ". Это предварительная связь объявления с сотрудником, а не employeeId внутри конкретного звонка."
+    if (examples.length) linkMessage += " Примеры itemId → сотрудник: " + examples.map(example => example.item_id + " → " + example.employee_name + " (ID " + example.employee_id + ")").join("; ") + ".";
+    if (!mappedCalls) linkMessage += " Автоматическое распределение пока нельзя включать."
+  }
+  results.push({
+    key: "call_employee_link",
+    label: "Связка звонок → объявление → сотрудник",
+    ok: linkOk,
+    http_status: callTrackingResponse.status || statsResponse.status || null,
+    message: linkMessage
+  });
+
+  const cpaFrom = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
+  await request("cpa_calls", "Детализация звонков CPA", "/cpa/v2/callsByTime", "POST", { dateTimeFrom: cpaFrom, limit: 1, offset: 0 }, { "X-Source": "LEGENDIZ-CRM" });
+  results.push({ key: "ads_api", label: "API Авито Реклама", ok: null, http_status: null, message: "Не проверен: для этого API нужен отдельный accountID рекламного кабинета; ID пользователя Avito вместо него использовать нельзя." });
+  return {
+    ok: true,
+    checked_at: now.toISOString(),
+    account_id: userId || null,
+    results,
+    message: "Проверка завершена. Все запросы были только на чтение; объявления, привязки сотрудников и записи CRM не изменялись."
   };
 }
 
@@ -2380,6 +2473,7 @@ export async function handler(event) {
     const profile = await requireProfile(sql, user);
     if (input.op === "me") return response(200, { user: { id: user.id, email: profile.email }, profile: profileView(profile) }, event);
     if (input.op === "avito_connection_check") return response(200, await avitoApiConnectionCheck(sql, profile), event);
+    if (input.op === "avito_api_diagnostics") return response(200, await avitoApiDiagnostics(sql, profile), event);
     if (input.op === "avito_settings_get") return response(200, await avitoSettingsGet(sql, profile), event);
     if (input.op === "avito_settings_save") return response(200, await avitoSettingsSave(sql, profile, input), event);
     if (input.op === "avito_calltracking_check") return response(200, await avitoCallTrackingRun(sql, profile, input, "check"), event);
