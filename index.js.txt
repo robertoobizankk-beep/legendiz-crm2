@@ -2380,7 +2380,7 @@ async function avitoEmployeeMapSave(sql, profile, input) {
   for (const call of calls) {
     const employeeId = String(call.avito_employee_id || "");
     const targetId = employeeId ? String(mapping[employeeId] || "") : "";
-    if (!targetId || (call.owner_id && call.assignment_source !== "avito_stats_daily")) continue;
+    if (!targetId || call.owner_id === targetId || (call.owner_id && call.assignment_source !== "avito_stats_daily")) continue;
     if (reassigned >= 300) { remaining++; continue; }
     await putDoc(sql, "avito_calls", call.id, {
       ...call, owner_id: targetId, unassigned: false,
