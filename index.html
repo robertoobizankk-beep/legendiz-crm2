@@ -380,6 +380,12 @@ th,td{padding:10px 9px}
 <div id="avitoEmployeeMapping" class="avito-account-list"><p class="muted">Нажмите «Загрузить сотрудников Avito», чтобы получить список.</p></div>
 <div class="avito-account-actions"><button id="avitoEmployeeMappingSaveBtn" class="primary" onclick="saveAvitoEmployeeMapping()" disabled>Сохранить сопоставление</button></div>
 </section>
+<section class="avito-section" id="avitoMessengerSection">
+<div class="avito-section-heading"><div><h2>Сообщения Avito</h2><p>Переписки клиентов из корпоративного аккаунта. Доступ распределяется по ответственному за объявление.</p></div><button onclick="loadAvitoMessenger()">↻ Обновить</button></div>
+<div class="avm-summary" id="avitoMessengerSummary"><div class="avm-stat"><span>Требуют ответа</span><strong>—</strong></div><div class="avm-stat"><span>Все переписки</span><strong>—</strong></div><div class="avm-stat"><span>Не распределено</span><strong>—</strong></div></div>
+<div class="avm-actions"><button class="primary" onclick="openAvitoMessengerList('all')">Показать список сообщений</button><button onclick="openAvitoMessengerBulk()">Быстрый ответ</button><button id="avitoMessengerTemplatesBtn" class="hidden" onclick="openAvitoMessengerTemplates()">Настроить шаблоны</button></div>
+<div class="muted" id="avitoMessengerStatus" style="margin-top:10px">Нажмите «Обновить», чтобы загрузить переписки.</div>
+</section>
 <div class="avito-stats" id="avitoStats"></div>
 <section class="avito-section avito-journal">
 <div class="avito-section-heading"><div><h2>Журнал звонков</h2><p>Новые звонки, по которым ещё не создана заявка.</p></div></div>
@@ -397,6 +403,8 @@ th,td{padding:10px 9px}
 let crmDb=null,session=null,profile=null,leads=[],activities=[],profiles=[],stageHistory=[],changeHistory=[],tab='pipeline';
 let avitoData={accounts:[],calls:[],employees:[],can_view_all:false,integration_ready:false};
 let avitoEmployees=[],avitoEmployeeProfiles=[];
+let avitoMessengerChats=[],avitoMessengerTemplates=[],avitoMessengerCurrentChat=null;
+
 const YDB_API='https://functions.yandexcloud.net/d4e3r90g8c0i16s68v17';
 const SESSION_STORAGE_KEY='legendiz_crm_session_v1';
 // Общие константы и DOM-хелперы, необходимые интерфейсу и обработчикам кнопок.
@@ -1975,4 +1983,130 @@ h1,h2,h3,h4,h5,h6,
 #tab-avito .avito-account button:hover{background:#39434d}
 </style>
 
+
+<style id="avito-messenger-ui">
+#avitoMessengerSection .avm-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}
+#avitoMessengerSection .avm-stat{padding:14px 16px;border:1px solid #3b444e;border-radius:12px;background:#20262c}
+#avitoMessengerSection .avm-stat span{display:block;color:#a7afb7;font-size:12px}
+#avitoMessengerSection .avm-stat strong{display:block;color:#f1eee8;font-size:26px;margin-top:5px}
+#avitoMessengerSection .avm-actions{display:flex;gap:9px;flex-wrap:wrap}
+#avitoMessengerSection .avm-actions button{min-height:40px}
+.avm-modal{max-width:900px!important;width:min(900px,96vw)!important;max-height:88vh;overflow:auto}
+.avm-toolbar{display:flex;gap:9px;flex-wrap:wrap;align-items:center;margin:12px 0}
+.avm-toolbar input,.avm-toolbar select{flex:1;min-width:150px}
+.avm-chat-list{display:grid;gap:8px;max-height:58vh;overflow:auto}
+.avm-chat{display:flex;gap:12px;align-items:flex-start;padding:13px;border:1px solid var(--line);border-radius:11px;background:var(--card);cursor:pointer;text-align:left;width:100%;color:var(--ink)}
+.avm-chat:hover{border-color:#b78a64;background:var(--surface-2)}
+.avm-chat-main{min-width:0;flex:1}.avm-chat-title{font-weight:750}.avm-chat-preview{font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:4px}
+.avm-chat-meta{font-size:11px;color:var(--muted);white-space:nowrap;text-align:right}
+.avm-tag{display:inline-block;padding:3px 7px;border-radius:20px;font-size:10px;font-weight:750;background:rgba(195,148,105,.17);color:#d8b18b;margin-top:5px}
+.avm-tag.wait{background:rgba(190,65,65,.16);color:#ffb1a9}.avm-tag.unassigned{background:rgba(190,145,55,.16);color:#e8c77d}
+.avm-messages{display:flex;flex-direction:column;gap:9px;max-height:48vh;overflow:auto;padding:12px;background:var(--surface-2);border-radius:12px}
+.avm-message{max-width:82%;padding:10px 12px;border-radius:12px;background:var(--card);border:1px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere}
+.avm-message.out{align-self:flex-end;background:rgba(54,130,91,.15);border-color:rgba(54,130,91,.25)}
+.avm-message.system{align-self:center;max-width:96%;font-size:12px;color:var(--muted);background:transparent;border-style:dashed}
+.avm-message small{display:block;color:var(--muted);font-size:10px;margin-top:5px}
+.avm-compose{display:grid;gap:8px;margin-top:12px}.avm-compose textarea{min-height:88px;resize:vertical}
+.avm-compose-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between}
+.avm-check-row{display:flex;gap:9px;align-items:flex-start;padding:9px 10px;border-bottom:1px solid var(--line)}
+.avm-check-row input{width:auto;margin-top:3px}.avm-check-row span{flex:1;min-width:0}
+.avm-template-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:600px){#avitoMessengerSection .avm-summary{grid-template-columns:1fr 1fr}.avm-template-grid{grid-template-columns:1fr}.avm-chat-meta{display:none}.avm-message{max-width:94%}}
+</style>
+
+<script id="avito-messenger-client">
+function avmLeader(){return ['admin','boss'].includes(String(profile?.role||''))}
+function avmDate(value){
+ if(!value)return '—';let n=Number(value);let d=new Date(n>0&&n<1000000000000?n*1000:value);return Number.isNaN(d.getTime())?'—':d.toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+}
+function avmText(message){return String(message?.content?.text||message?.text||message?.content?.image?.url||'').trim()}
+function avmLastMessage(messages){
+ return [...(messages||[])].sort((a,b)=>Number(a?.created||a?.created_at||0)-Number(b?.created||b?.created_at||0)).at(-1)||null;
+}
+async function loadAvitoMessenger(){
+ const status=$('avitoMessengerStatus'),btns=$('avitoMessengerTemplatesBtn');
+ if(status)status.textContent='Загружаем переписки Avito…';
+ try{
+  const result=await ydbCall({op:'avito_messenger_chats'});
+  avitoMessengerChats=result.chats||[];avitoMessengerTemplates=result.templates||[];
+  const summary=$('avitoMessengerSummary');
+  if(summary)summary.innerHTML=[['Требуют ответа',result.unanswered_count||0],['Все переписки',result.total||0],['Не распределено',result.unassigned_count||0]].map(x=>'<div class="avm-stat"><span>'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join('');
+  if(btns)btns.classList.toggle('hidden',!avmLeader());
+  if(status)status.textContent='Обновлено: '+new Date().toLocaleTimeString('ru-RU')+'. Доступно переписок: '+(result.total||0)+'.';
+  return result;
+ }catch(e){if(status)status.textContent='Не удалось загрузить сообщения: '+(e.message||e);throw e}
+}
+function avmOpenModal(html){
+ $('modal').classList.add('avm-modal');$('modal').innerHTML=html;$('overlay').classList.remove('hidden');
+}
+function avmCloseModal(){closeModal();$('modal').classList.remove('avm-modal')}
+function avmRenderChatList(filter='all',query=''){
+ const list=$('avmChatList');if(!list)return;
+ const q=String(query||'').toLowerCase();
+ const rows=avitoMessengerChats.filter(c=>(filter==='all'||(filter==='unanswered'&&c.requires_reply)||(filter==='answered'&&!c.requires_reply)||(filter==='unassigned'&&!c.owner_id))&&(!q||[c.client_name,c.title,c.last_text,c.owner_name].some(v=>String(v||'').toLowerCase().includes(q))));
+ list.innerHTML=rows.length?rows.map(c=>'<button class="avm-chat" onclick="openAvitoMessengerChat(\\''+esc(c.id)+'\\')"><div class="avm-chat-main"><div class="avm-chat-title">'+esc(c.client_name||'Клиент Avito')+(c.title?' · '+esc(c.title):'')+'</div><div class="avm-chat-preview">'+esc(c.last_text||'Нет текста последнего сообщения')+'</div><div><span class="avm-tag '+(c.requires_reply?'wait':!c.owner_id?'unassigned':'')+'">'+(c.requires_reply?'Требует ответа':!c.owner_id?'Не распределено':'Ответственный: '+esc(c.owner_name||'назначен'))+'</span></div></div><div class="avm-chat-meta">'+avmDate(c.last_created)+'<br>Непрочитано: '+Number(c.unread_count||0)+'</div></button>').join(''):'<p class="muted">Переписки по выбранному фильтру не найдены.</p>';
+}
+async function openAvitoMessengerList(filter='all'){
+ try{await loadAvitoMessenger()}catch(e){alert(e.message||e);return}
+ avmOpenModal('<div class="avito-section-heading"><div><h2>Сообщения Avito</h2><p>Список переписок, закреплённых за сотрудниками.</p></div><button onclick="avmCloseModal()">Закрыть</button></div><div class="avm-toolbar"><select id="avmListFilter" onchange="avmRenderChatList(this.value,$(\\'avmListSearch\\').value)"><option value="all">Все переписки</option><option value="unanswered">Требуют ответа</option><option value="answered">Уже отвеченные</option><option value="unassigned">Не распределено</option></select><input id="avmListSearch" placeholder="Поиск по клиенту или сообщению" oninput="avmRenderChatList($(\\'avmListFilter\\').value,this.value)"><button onclick="loadAvitoMessenger().then(()=>avmRenderChatList($(\\'avmListFilter\\').value,$(\\'avmListSearch\\').value))">Обновить</button></div><div id="avmChatList" class="avm-chat-list"></div>');
+ $('avmListFilter').value=filter;avmRenderChatList(filter,'');
+}
+async function openAvitoMessengerChat(chatId){
+ try{
+  const result=await ydbCall({op:'avito_messenger_messages',chat_id:chatId});
+  avitoMessengerCurrentChat={...result.chat,messages:result.messages||[]};
+  await ydbCall({op:'avito_messenger_mark_read',chat_id:chatId}).catch(()=>{});
+  const messages=avitoMessengerCurrentChat.messages;
+  const body=messages.length?messages.map(m=>'<div class="avm-message '+(m.type==='system'?'system':m.direction==='out'?'out':'in')+'">'+esc(avmText(m)||'Сообщение без текстового содержимого')+'<small>'+(m.direction==='out'?'LEGENDIZ':m.type==='system'?'Система Avito':'Клиент')+' · '+avmDate(m.created||m.created_at)+'</small></div>').join(''):'<p class="muted">История сообщений пока пуста.</p>';
+  const templateButtons=avitoMessengerTemplates.map((t,i)=>'<button type="button" onclick="avmInsertTemplate('+i+')">'+esc(t.title||('Шаблон '+(i+1)))+'</button>').join('');
+  avmOpenModal('<div class="avito-section-heading"><div><h2>'+esc(result.chat.client_name||'Переписка Avito')+'</h2><p>'+esc(result.chat.title||'Объявление не определено')+' · '+esc(result.chat.item_id||'ID объявления неизвестен')+'</p></div><button onclick="openAvitoMessengerList(\\'all\\')">← К списку</button></div><div id="avmMessages" class="avm-messages">'+body+'</div><div class="avm-compose"><div class="avm-toolbar">'+templateButtons+'</div><textarea id="avmComposeText" maxlength="1000" placeholder="Напишите ответ клиенту…"></textarea><div class="avm-compose-actions"><span class="muted">До 1000 символов</span><button class="primary" onclick="sendAvitoMessengerMessage()">Отправить</button></div></div>');
+ const box=$('avmMessages');if(box)box.scrollTop=box.scrollHeight;
+ }catch(e){alert(e.message||e)}
+}
+function avmInsertTemplate(index){
+ const t=avitoMessengerTemplates[index];if(!t)return;
+ const field=$('avmComposeText');if(field){field.value=t.text||'';field.focus()}
+}
+async function sendAvitoMessengerMessage(){
+ const field=$('avmComposeText'),text=String(field?.value||'').trim(),chat=avitoMessengerCurrentChat;
+ if(!chat||!text)return alert('Введите текст сообщения.');
+ if(!confirm('Отправить сообщение клиенту через Avito?'))return;
+ const btn=document.querySelector('.avm-compose-actions button');if(btn)btn.disabled=true;
+ try{
+  await ydbCall({op:'avito_messenger_send',chat_id:chat.id,text});
+  await openAvitoMessengerChat(chat.id);await loadAvitoMessenger();
+ }catch(e){alert(e.message||e)}
+ finally{if(btn)btn.disabled=false}
+}
+async function openAvitoMessengerTemplates(){
+ if(!avmLeader())return alert('Настраивать шаблоны может только руководство.');
+ try{if(!avitoMessengerTemplates.length)await loadAvitoMessenger()}catch(e){alert(e.message||e);return}
+ const t=avitoMessengerTemplates;
+ avmOpenModal('<div class="avito-section-heading"><div><h2>Шаблоны быстрых ответов</h2><p>Общие шаблоны для всех сотрудников компании.</p></div><button onclick="avmCloseModal()">Закрыть</button></div><div class="avm-template-grid">'+[0,1].map(i=>'<div><label>Название шаблона '+(i+1)+'</label><input id="avmTemplateTitle'+i+'" maxlength="60" value="'+esc(t[i]?.title||'Шаблон '+(i+1))+'"><label>Текст сообщения</label><textarea id="avmTemplateText'+i+'" maxlength="1000" rows="5">'+esc(t[i]?.text||'')+'</textarea></div>').join('')+'</div><div class="avm-toolbar"><button class="primary" onclick="saveAvitoMessengerTemplates()">Сохранить шаблоны</button></div>');
+}
+async function saveAvitoMessengerTemplates(){
+ const templates=[0,1].map(i=>({title:$('avmTemplateTitle'+i).value,text:$('avmTemplateText'+i).value}));
+ try{const r=await ydbCall({op:'avito_messenger_templates_save',templates});avitoMessengerTemplates=r.templates||templates;avmCloseModal();alert('Общие шаблоны сохранены.')}catch(e){alert(e.message||e)}
+}
+async function openAvitoMessengerBulk(){
+ try{await loadAvitoMessenger()}catch(e){alert(e.message||e);return}
+ const rows=avitoMessengerChats.filter(c=>c.requires_reply&&c.owner_id);
+ avmOpenModal('<div class="avito-section-heading"><div><h2>Быстрый ответ</h2><p>Выбери чаты. Перед каждой отправкой CRM повторно проверит, не ответил ли менеджер.</p></div><button onclick="avmCloseModal()">Закрыть</button></div><div class="avm-toolbar"><select id="avmBulkTemplate" onchange="avmApplyBulkTemplate()"><option value="-1">Выбрать шаблон…</option>'+avitoMessengerTemplates.map((t,i)=>'<option value="'+i+'">'+esc(t.title||('Шаблон '+(i+1)))+'</option>').join('')+'</select><button onclick="avmToggleBulk(true)">Выбрать все</button><button onclick="avmToggleBulk(false)">Снять выбор</button></div><textarea id="avmBulkText" maxlength="1000" rows="4" placeholder="Текст сообщения для выбранных клиентов…"></textarea><div class="avm-toolbar"><strong id="avmBulkCount">'+rows.length+' чатов ожидают ответа</strong></div><div id="avmBulkRows" class="avm-chat-list">'+(rows.length?rows.map(c=>'<label class="avm-check-row"><input type="checkbox" class="avm-bulk-check" value="'+esc(c.id)+'" checked><span><b>'+esc(c.client_name||'Клиент Avito')+'</b><br><small>'+esc(c.title||'Объявление не определено')+' · '+esc(c.owner_name||'')+'</small><br><small>'+esc(c.last_text||'')+'</small></span><small>'+avmDate(c.last_created)+'</small></label>').join(''):'<p class="muted">Нет чатов, ожидающих ответа.</p>')+'</div><div class="avm-toolbar"><button class="primary" '+(!rows.length?'disabled':'')+' onclick="sendAvitoMessengerBulk()">Проверить и отправить выбранным</button></div>');
+}
+function avmToggleBulk(checked){document.querySelectorAll('.avm-bulk-check').forEach(x=>x.checked=checked);avmUpdateBulkCount()}
+function avmUpdateBulkCount(){const n=document.querySelectorAll('.avm-bulk-check:checked').length;if($('avmBulkCount'))$('avmBulkCount').textContent='Выбрано чатов: '+n}
+function avmApplyBulkTemplate(){const i=Number($('avmBulkTemplate')?.value??-1),t=avitoMessengerTemplates[i];if(t&&$('avmBulkText'))$('avmBulkText').value=t.text||''}
+async function sendAvitoMessengerBulk(){
+ const chat_ids=[...document.querySelectorAll('.avm-bulk-check:checked')].map(x=>x.value),text=String($('avmBulkText')?.value||'').trim();
+ if(!chat_ids.length)return alert('Выбери хотя бы один чат.');
+ if(!text)return alert('Выбери шаблон или введи текст сообщения.');
+ if(!confirm('Отправить одно сообщение в '+chat_ids.length+' выбранных чатов? CRM перед каждой отправкой проверит последнее сообщение клиента.'))return;
+ try{
+  const r=await ydbCall({op:'avito_messenger_bulk_send',chat_ids,text,confirmed:true});
+  const details=(r.details||[]).map(x=>x.chat_id+' — '+(x.status==='sent'?'отправлено':x.status==='skipped'?'пропущено':('ошибка: '+(x.reason||'')))).join('\n');
+  alert('Массовая отправка завершена.\nОтправлено: '+r.sent+'\nПропущено: '+r.skipped+'\nОшибок: '+r.failed+'\n\n'+details);
+  avmCloseModal();await loadAvitoMessenger();
+ }catch(e){alert(e.message||e)}
+}
+</script>
 </body></html>
