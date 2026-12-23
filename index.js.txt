@@ -2779,6 +2779,7 @@ async function avitoMessengerListChats(sql, profile, input = {}) {
   const auth = await avitoMessengerCredentials(profile);
   const state = await avitoMessengerState(sql);
   const owners = await avitoMessengerOwnerMap(sql, state);
+  const assignmentDoc = await getDoc(sql, "avito_view_state", "messenger_assignments") || { chat_owner_map: {} };
   const chats = [];
   for (let offset = 0; offset < 1000; offset += 100) {
     const data = await avitoMessengerRequest(auth, "/messenger/v2/accounts/" + encodeURIComponent(auth.userId) + "/chats?limit=100&offset=" + offset);
@@ -2788,7 +2789,6 @@ async function avitoMessengerListChats(sql, profile, input = {}) {
       const chatId = String(chat?.id || chat?.chat_id || "");
       if (!chatId) continue;
       const itemId = avitoMessengerItemId(chat);
-      const assignmentDoc = await getDoc(sql, "avito_view_state", "messenger_assignments") || { chat_owner_map: {} };
       const ownerId = String(assignmentDoc.chat_owner_map?.[chatId] || (itemId ? owners.get(itemId) : "") || "");
       const leader = isLeader(profile);
       if (!leader && (!ownerId || ownerId !== String(profile.id))) continue;
@@ -2827,14 +2827,14 @@ async function avitoMessengerListChats(sql, profile, input = {}) {
   };
 }
 
-async function avitoMessengerAuthorizeChat(sql, profile, chatId) {
+async function avitoMessengerAuthorizeChat(sql, profile, chatId, shared = null) {
   if (!chatId) throw httpError("Не указан чат Avito.", 400);
-  const auth = await avitoMessengerCredentials(profile);
-  const state = await avitoMessengerState(sql);
-  const owners = await avitoMessengerOwnerMap(sql, state);
+  const auth = shared?.auth || await avitoMessengerCredentials(profile);
+  const state = shared?.state || await avitoMessengerState(sql);
+  const owners = shared?.owners || await avitoMessengerOwnerMap(sql, state);
+  const assignmentDoc = shared?.assignmentDoc || await getDoc(sql, "avito_view_state", "messenger_assignments") || { chat_owner_map: {} };
   const detail = await avitoMessengerRequest(auth, "/messenger/v2/accounts/" + encodeURIComponent(auth.userId) + "/chats/" + encodeURIComponent(chatId));
   const itemId = avitoMessengerItemId(detail);
-  const assignmentDoc = await getDoc(sql, "avito_view_state", "messenger_assignments") || { chat_owner_map: {} };
   const ownerId = String(assignmentDoc.chat_owner_map?.[chatId] || (itemId ? owners.get(itemId) : "") || "");
   if (!isLeader(profile) && (!ownerId || ownerId !== String(profile.id))) {
     throw httpError("Эта переписка не закреплена за вашим профилем CRM. Обратитесь к руководителю для проверки распределения объявления.", 403);
@@ -2937,10 +2937,17 @@ async function avitoMessengerBulkSend(sql, profile, input) {
   if (input.confirmed !== true) throw httpError("Для массовой отправки требуется явное подтверждение.", 400);
   if (!text || text.length > 1000) throw httpError("Введите сообщение длиной до 1000 символов.", 400);
   if (!chatIds.length) throw httpError("Не выбраны чаты для отправки.", 400);
+  const auth = await avitoMessengerCredentials(profile);
+  const state = await avitoMessengerState(sql);
+  const shared = {
+    auth, state,
+    owners: await avitoMessengerOwnerMap(sql, state),
+    assignmentDoc: await getDoc(sql, "avito_view_state", "messenger_assignments") || { chat_owner_map: {} }
+  };
   const result = { sent: 0, skipped: 0, failed: 0, details: [] };
   for (const chatId of chatIds) {
     try {
-      const access = await avitoMessengerAuthorizeChat(sql, profile, chatId);
+      const access = await avitoMessengerAuthorizeChat(sql, profile, chatId, shared);
       const path = "/messenger/v3/accounts/" + encodeURIComponent(access.auth.userId) + "/chats/" + encodeURIComponent(chatId) + "/messages/?limit=100&offset=0";
       const data = await avitoMessengerRequest(access.auth, path);
       const latest = avitoMessengerLatestMessage(avitoMessengerMessagesArray(data));
