@@ -2650,6 +2650,303 @@ async function avitoApiDiagnostics(sql, profile) {
   };
 }
 
+
+
+// LEGENDIZ Avito Messenger integration.
+async function avitoMessengerCredentials(profile) {
+  const { clientId, clientSecret } = await getAvitoCredentials();
+  if (!clientId || !clientSecret) throw httpError("Не заданы корпоративные AVITO_CLIENT_ID и AVITO_CLIENT_SECRET.", 503);
+  let tokenResponse;
+  try {
+    tokenResponse = await fetch("https://api.avito.ru/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json" },
+      body: new URLSearchParams({ grant_type: "client_credentials", client_id: clientId, client_secret: clientSecret }),
+      signal: AbortSignal.timeout(15000)
+    });
+  } catch { throw httpError("Не удалось связаться с авторизацией Avito.", 502); }
+  const tokenData = await tokenResponse.json().catch(() => ({}));
+  if (!tokenResponse.ok || !tokenData?.access_token) {
+    throw httpError("Avito не выдал токен. Проверьте корпоративные ключи и разрешения Messenger API (HTTP " + tokenResponse.status + ").", 502);
+  }
+  const selfResponse = await fetch("https://api.avito.ru/core/v1/accounts/self", {
+    headers: { "Authorization": "Bearer " + tokenData.access_token, "Accept": "application/json" },
+    signal: AbortSignal.timeout(15000)
+  });
+  const selfData = await selfResponse.json().catch(() => ({}));
+  if (!selfResponse.ok || !selfData?.id) throw httpError("Не удалось определить ID основного аккаунта Avito (HTTP " + selfResponse.status + ").", 502);
+  return { token: String(tokenData.access_token), userId: String(selfData.id) };
+}
+
+async function avitoMessengerRequest(auth, path, method = "GET", body = null) {
+  let response;
+  try {
+    response = await fetch("https://api.avito.ru" + path, {
+      method,
+      headers: {
+        "Authorization": "Bearer " + auth.token,
+        "Accept": "application/json",
+        ...(body ? { "Content-Type": "application/json" } : {})
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(20000)
+    });
+  } catch (error) {
+    throw httpError(error?.name === "TimeoutError" ? "Avito Messenger не ответил вовремя." : "Не удалось связаться с Avito Messenger.", 502);
+  }
+  const raw = await response.text();
+  let data = {};
+  try { data = raw ? JSON.parse(raw) : {}; } catch {}
+  if (!response.ok) {
+    const detail = data?.error?.message || data?.message || data?.error_description || "";
+    throw httpError("Avito Messenger вернул HTTP " + response.status + (detail ? ": " + String(detail).slice(0, 220) : ". Проверьте разрешения messenger:read и messenger:write и тариф аккаунта."), response.status === 401 || response.status === 403 ? 403 : 502);
+  }
+  return data;
+}
+
+async function avitoMessengerState(sql) {
+  return await getDoc(sql, "avito_view_state", "corporate_calltracking") || { id: "corporate_calltracking" };
+}
+
+async function avitoMessengerSettings(sql) {
+  return await getDoc(sql, "avito_view_state", "messenger_settings") || {
+    id: "messenger_settings",
+    templates: [
+      { id: "template_1", title: "Первый ответ", text: "Здравствуйте! Спасибо за обращение в LEGENDIZ. Подскажите, пожалуйста, какой вопрос по объявлению вас интересует?" },
+      { id: "template_2", title: "Уточнение запроса", text: "Добрый день! Получили ваше сообщение. Расскажите немного подробнее о вашей задаче — поможем разобраться и сориентируем по дальнейшим шагам." }
+    ]
+  };
+}
+
+function avitoMessengerItemId(chat) {
+  const value = chat?.context?.value || chat?.context || {};
+  const candidates = [
+    chat?.item_id, chat?.itemId, chat?.item?.id, chat?.context?.item_id,
+    value?.item_id, value?.itemId, value?.item?.id, value?.id
+  ];
+  for (const candidate of candidates) {
+    const id = String(candidate ?? "").trim();
+    if (/^\d+$/.test(id) && id !== "0") return id;
+  }
+  return "";
+}
+
+async function avitoMessengerOwnerMap(sql, state) {
+  const owners = new Map();
+  const manual = state.item_owner_map_v2 || {};
+  for (const [itemId, entry] of Object.entries(manual)) {
+    const ownerId = String(entry?.profile_id || "");
+    if (ownerId) owners.set(String(itemId), ownerId);
+  }
+  const legacy = state.item_owner_map || {};
+  for (const [itemId, ownerId] of Object.entries(legacy)) {
+    if (ownerId && !owners.has(String(itemId))) owners.set(String(itemId), String(ownerId));
+  }
+  // Existing imported calls provide a conservative fallback for listings already attributed in CRM.
+  const calls = await getCollection(sql, "avito_calls");
+  const byItem = new Map();
+  for (const call of calls) {
+    const itemId = String(call.ad_id || "");
+    const ownerId = String(call.owner_id || "");
+    if (!itemId || !ownerId) continue;
+    if (!byItem.has(itemId)) byItem.set(itemId, new Set());
+    byItem.get(itemId).add(ownerId);
+  }
+  for (const [itemId, ids] of byItem.entries()) {
+    if (ids.size === 1 && !owners.has(itemId)) owners.set(itemId, [...ids][0]);
+  }
+  return owners;
+}
+
+function avitoMessengerMessagesArray(data) {
+  const list = data?.messages || data?.items || data?.result?.messages || data?.result?.items || data?.result || [];
+  return Array.isArray(list) ? list : [];
+}
+
+function avitoMessengerLatestMessage(messages) {
+  return [...(messages || [])].sort((a, b) => {
+    const ta = Number(a?.created || a?.created_at || a?.timestamp || 0);
+    const tb = Number(b?.created || b?.created_at || b?.timestamp || 0);
+    return ta - tb;
+  }).at(-1) || null;
+}
+
+function avitoMessengerNeedsReply(message) {
+  return !!message && String(message.direction || "").toLowerCase() === "in" && String(message.type || "").toLowerCase() !== "system";
+}
+
+async function avitoMessengerListChats(sql, profile, input = {}) {
+  const auth = await avitoMessengerCredentials(profile);
+  const state = await avitoMessengerState(sql);
+  const owners = await avitoMessengerOwnerMap(sql, state);
+  const chats = [];
+  for (let offset = 0; offset < 1000; offset += 100) {
+    const data = await avitoMessengerRequest(auth, "/messenger/v2/accounts/" + encodeURIComponent(auth.userId) + "/chats?limit=100&offset=" + offset);
+    const rows = data?.chats || data?.items || data?.result?.chats || data?.result?.items || data?.result || [];
+    if (!Array.isArray(rows) || !rows.length) break;
+    for (const chat of rows) {
+      const chatId = String(chat?.id || chat?.chat_id || "");
+      if (!chatId) continue;
+      const itemId = avitoMessengerItemId(chat);
+      const ownerId = itemId ? String(owners.get(itemId) || "") : "";
+      const leader = isLeader(profile);
+      if (!leader && (!ownerId || ownerId !== String(profile.id))) continue;
+      const last = chat?.last_message || chat?.lastMessage || chat?.last_message_data || null;
+      const users = Array.isArray(chat?.users) ? chat.users : [];
+      const buyer = users.find(user => String(user?.id || "") !== auth.userId) || users[0] || {};
+      const context = chat?.context?.value || chat?.context || {};
+      chats.push({
+        id: chatId, item_id: itemId || null, owner_id: ownerId || null,
+        owner_name: ownerId ? "" : "Не распределено",
+        title: String(context?.title || chat?.title || chat?.item?.title || chat?.context?.item?.title || ""),
+        client_name: String(buyer?.name || buyer?.public_name || chat?.user?.name || "Клиент Avito"),
+        client_id: String(buyer?.id || ""),
+        last_text: String(last?.content?.text || last?.text || ""),
+        last_created: last?.created || last?.created_at || chat?.updated || chat?.created || null,
+        last_direction: String(last?.direction || ""),
+        last_type: String(last?.type || ""),
+        unread_count: Number(chat?.unread_count || chat?.unreadCount || 0),
+        requires_reply: avitoMessengerNeedsReply(last),
+        chat_type: String(chat?.type || chat?.chat_type || "u2i")
+      });
+    }
+    if (rows.length < 100) break;
+  }
+  const profiles = await getCollection(sql, "profiles");
+  const profileNames = new Map(profiles.map(p => [String(p.id), String(p.full_name || p.email || p.id)]));
+  for (const chat of chats) if (chat.owner_id) chat.owner_name = profileNames.get(chat.owner_id) || chat.owner_id;
+  chats.sort((a, b) => Number(b.last_created || 0) - Number(a.last_created || 0));
+  const unanswered = chats.filter(chat => chat.requires_reply);
+  return {
+    ok: true, chats, total: chats.length, unanswered_count: unanswered.length,
+    unassigned_count: chats.filter(chat => !chat.owner_id).length,
+    can_view_all: isLeader(profile),
+    templates: (await avitoMessengerSettings(sql)).templates || []
+  };
+}
+
+async function avitoMessengerAuthorizeChat(sql, profile, chatId) {
+  if (!chatId) throw httpError("Не указан чат Avito.", 400);
+  const auth = await avitoMessengerCredentials(profile);
+  const state = await avitoMessengerState(sql);
+  const owners = await avitoMessengerOwnerMap(sql, state);
+  const detail = await avitoMessengerRequest(auth, "/messenger/v2/accounts/" + encodeURIComponent(auth.userId) + "/chats/" + encodeURIComponent(chatId));
+  const itemId = avitoMessengerItemId(detail);
+  const ownerId = itemId ? String(owners.get(itemId) || "") : "";
+  if (!isLeader(profile) && (!ownerId || ownerId !== String(profile.id))) {
+    throw httpError("Эта переписка не закреплена за вашим профилем CRM. Обратитесь к руководителю для проверки распределения объявления.", 403);
+  }
+  return { auth, detail, itemId, ownerId };
+}
+
+async function avitoMessengerGetMessages(sql, profile, input) {
+  const chatId = String(input.chat_id || "");
+  const access = await avitoMessengerAuthorizeChat(sql, profile, chatId);
+  const path = "/messenger/v3/accounts/" + encodeURIComponent(access.auth.userId) + "/chats/" + encodeURIComponent(chatId) + "/messages/?limit=100&offset=0";
+  const data = await avitoMessengerRequest(access.auth, path);
+  const messages = avitoMessengerMessagesArray(data);
+  const users = Array.isArray(access.detail?.users) ? access.detail.users : [];
+  return {
+    ok: true, chat: {
+      id: chatId, item_id: access.itemId || null, owner_id: access.ownerId || null,
+      title: String(access.detail?.context?.value?.title || access.detail?.title || access.detail?.item?.title || ""),
+      client_name: String(users.find(u => String(u?.id || "") !== access.auth.userId)?.name || users[0]?.name || "Клиент Avito")
+    },
+    messages
+  };
+}
+
+async function avitoMessengerSendMessage(sql, profile, input) {
+  const chatId = String(input.chat_id || "");
+  const text = String(input.text || "").trim();
+  if (!text) throw httpError("Введите текст сообщения.", 400);
+  if (text.length > 1000) throw httpError("Сообщение не должно превышать 1000 символов.", 400);
+  const access = await avitoMessengerAuthorizeChat(sql, profile, chatId);
+  const data = await avitoMessengerRequest(
+    access.auth,
+    "/messenger/v1/accounts/" + encodeURIComponent(access.auth.userId) + "/chats/" + encodeURIComponent(chatId) + "/messages",
+    "POST",
+    { type: "text", message: { text } }
+  );
+  await addRecord(sql, "audit_log", {
+    entity_type: "avito_message", entity_id: chatId, action: "send",
+    actor_id: profile.id, actor_role: profile.role, occurred_at: new Date().toISOString(),
+    details: "Отправлено сообщение Avito (" + text.length + " символов)."
+  });
+  return { ok: true, message: data };
+}
+
+async function avitoMessengerMarkRead(sql, profile, input) {
+  const chatId = String(input.chat_id || "");
+  const access = await avitoMessengerAuthorizeChat(sql, profile, chatId);
+  await avitoMessengerRequest(
+    access.auth,
+    "/messenger/v1/accounts/" + encodeURIComponent(access.auth.userId) + "/chats/" + encodeURIComponent(chatId) + "/read",
+    "POST",
+    {}
+  );
+  return { ok: true };
+}
+
+async function avitoMessengerSaveTemplates(sql, profile, input) {
+  if (!isLeader(profile)) throw httpError("Изменять общие шаблоны могут только БОСС и руководитель.", 403);
+  const templates = Array.isArray(input.templates) ? input.templates.slice(0, 2).map((t, i) => ({
+    id: "template_" + (i + 1),
+    title: String(t?.title || ("Шаблон " + (i + 1))).trim().slice(0, 60),
+    text: String(t?.text || "").trim().slice(0, 1000)
+  })) : [];
+  if (templates.length !== 2 || templates.some(t => !t.text)) throw httpError("Заполните оба шаблона быстрого ответа.", 400);
+  const old = await avitoMessengerSettings(sql);
+  await putDoc(sql, "avito_view_state", "messenger_settings", {
+    ...old, id: "messenger_settings", templates, updated_at: new Date().toISOString(), updated_by: profile.id
+  });
+  await addRecord(sql, "audit_log", {
+    entity_type: "avito_messenger_templates", entity_id: "messenger_settings", action: "update",
+    actor_id: profile.id, actor_role: profile.role, occurred_at: new Date().toISOString(),
+    details: "Обновлены общие шаблоны быстрых ответов Avito."
+  });
+  return { ok: true, templates };
+}
+
+async function avitoMessengerBulkSend(sql, profile, input) {
+  const text = String(input.text || "").trim();
+  const chatIds = [...new Set((Array.isArray(input.chat_ids) ? input.chat_ids : []).map(String).filter(Boolean))].slice(0, 50);
+  if (input.confirmed !== true) throw httpError("Для массовой отправки требуется явное подтверждение.", 400);
+  if (!text || text.length > 1000) throw httpError("Введите сообщение длиной до 1000 символов.", 400);
+  if (!chatIds.length) throw httpError("Не выбраны чаты для отправки.", 400);
+  const result = { sent: 0, skipped: 0, failed: 0, details: [] };
+  for (const chatId of chatIds) {
+    try {
+      const access = await avitoMessengerAuthorizeChat(sql, profile, chatId);
+      const path = "/messenger/v3/accounts/" + encodeURIComponent(access.auth.userId) + "/chats/" + encodeURIComponent(chatId) + "/messages/?limit=100&offset=0";
+      const data = await avitoMessengerRequest(access.auth, path);
+      const latest = avitoMessengerLatestMessage(avitoMessengerMessagesArray(data));
+      if (!avitoMessengerNeedsReply(latest)) {
+        result.skipped++;
+        result.details.push({ chat_id: chatId, status: "skipped", reason: "Клиент уже получил ответ или последнее сообщение системное." });
+        continue;
+      }
+      await avitoMessengerRequest(
+        access.auth,
+        "/messenger/v1/accounts/" + encodeURIComponent(access.auth.userId) + "/chats/" + encodeURIComponent(chatId) + "/messages",
+        "POST",
+        { type: "text", message: { text } }
+      );
+      result.sent++;
+      result.details.push({ chat_id: chatId, status: "sent" });
+      await addRecord(sql, "audit_log", {
+        entity_type: "avito_message", entity_id: chatId, action: "bulk_send",
+        actor_id: profile.id, actor_role: profile.role, occurred_at: new Date().toISOString(),
+        details: "Массовый быстрый ответ Avito отправлен."
+      });
+    } catch (error) {
+      result.failed++;
+      result.details.push({ chat_id: chatId, status: "failed", reason: String(error?.message || error).slice(0, 180) });
+    }
+  }
+  return { ok: true, ...result };
+}
+
 export async function handler(event) {
   try {
     const method = String(event?.httpMethod || event?.requestContext?.http?.method || "").toUpperCase();
@@ -2711,6 +3008,12 @@ export async function handler(event) {
 
     const profile = await requireProfile(sql, user);
     if (input.op === "me") return response(200, { user: { id: user.id, email: profile.email }, profile: profileView(profile) }, event);
+    if (input.op === "avito_messenger_chats") return response(200, await avitoMessengerListChats(sql, profile, input), event);
+    if (input.op === "avito_messenger_messages") return response(200, await avitoMessengerGetMessages(sql, profile, input), event);
+    if (input.op === "avito_messenger_send") return response(200, await avitoMessengerSendMessage(sql, profile, input), event);
+    if (input.op === "avito_messenger_mark_read") return response(200, await avitoMessengerMarkRead(sql, profile, input), event);
+    if (input.op === "avito_messenger_templates_save") return response(200, await avitoMessengerSaveTemplates(sql, profile, input), event);
+    if (input.op === "avito_messenger_bulk_send") return response(200, await avitoMessengerBulkSend(sql, profile, input), event);
     if (input.op === "avito_connection_check") return response(200, await avitoApiConnectionCheck(sql, profile), event);
     if (input.op === "avito_api_diagnostics") return response(200, await avitoApiDiagnostics(sql, profile), event);
     if (input.op === "avito_employees_get") return response(200, await avitoEmployeesGet(sql, profile), event);
