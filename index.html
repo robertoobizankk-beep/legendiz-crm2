@@ -2023,6 +2023,12 @@ function avmText(message){return String(message?.content?.text||message?.text||m
 function avmLastMessage(messages){
  return [...(messages||[])].sort((a,b)=>Number(a?.created||a?.created_at||0)-Number(b?.created||b?.created_at||0)).at(-1)||null;
 }
+const avmOriginalLoadAvito=loadAvito;
+loadAvito=async function(...args){
+ const result=await avmOriginalLoadAvito.apply(this,args);
+ try{await loadAvitoMessenger()}catch(e){}
+ return result;
+};
 async function loadAvitoMessenger(){
  const status=$('avitoMessengerStatus'),btns=$('avitoMessengerTemplatesBtn');
  if(status)status.textContent='Загружаем переписки Avito…';
