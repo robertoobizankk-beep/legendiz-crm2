@@ -403,7 +403,7 @@ th,td{padding:10px 9px}
 let crmDb=null,session=null,profile=null,leads=[],activities=[],profiles=[],stageHistory=[],changeHistory=[],tab='pipeline';
 let avitoData={accounts:[],calls:[],employees:[],can_view_all:false,integration_ready:false};
 let avitoEmployees=[],avitoEmployeeProfiles=[];
-let avitoMessengerChats=[],avitoMessengerTemplates=[],avitoMessengerCurrentChat=null;
+let avitoMessengerChats=[],avitoMessengerTemplates=[],avitoMessengerProfiles=[],avitoMessengerCurrentChat=null;
 
 const YDB_API='https://functions.yandexcloud.net/d4e3r90g8c0i16s68v17';
 const SESSION_STORAGE_KEY='legendiz_crm_session_v1';
@@ -2034,7 +2034,7 @@ async function loadAvitoMessenger(){
  if(status)status.textContent='Загружаем переписки Avito…';
  try{
   const result=await ydbCall({op:'avito_messenger_chats'});
-  avitoMessengerChats=result.chats||[];avitoMessengerTemplates=result.templates||[];
+  avitoMessengerChats=result.chats||[];avitoMessengerTemplates=result.templates||[];avitoMessengerProfiles=result.profiles||[];
   const summary=$('avitoMessengerSummary');
   if(summary)summary.innerHTML=[['Требуют ответа',result.unanswered_count||0],['Все переписки',result.total||0],['Не распределено',result.unassigned_count||0]].map(x=>'<div class="avm-stat"><span>'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join('');
   if(btns)btns.classList.toggle('hidden',!avmLeader());
@@ -2066,13 +2066,26 @@ async function openAvitoMessengerChat(chatId){
   const body=messages.length?messages.map(m=>'<div class="avm-message '+(m.type==='system'?'system':m.direction==='out'?'out':'in')+'">'+esc(avmText(m)||'Сообщение без текстового содержимого')+'<small>'+(m.direction==='out'?'LEGENDIZ':m.type==='system'?'Система Avito':'Клиент')+' · '+avmDate(m.created||m.created_at)+'</small></div>').join(''):'<p class="muted">История сообщений пока пуста.</p>';
   const templateButtons=avitoMessengerTemplates.map((t,i)=>'<button type="button" onclick="avmInsertTemplate('+i+')">'+esc(t.title||('Шаблон '+(i+1)))+'</button>').join('');
   avmOpenModal('<div class="avito-section-heading"><div><h2>'+esc(result.chat.client_name||'Переписка Avito')+'</h2><p>'+esc(result.chat.title||'Объявление не определено')+' · '+esc(result.chat.item_id||'ID объявления неизвестен')+'</p></div><button onclick="openAvitoMessengerList(\\'all\\')">← К списку</button></div><div id="avmMessages" class="avm-messages">'+body+'</div><div class="avm-compose"><div class="avm-toolbar">'+templateButtons+'</div><textarea id="avmComposeText" maxlength="1000" placeholder="Напишите ответ клиенту…"></textarea><div class="avm-compose-actions"><span class="muted">До 1000 символов</span><button class="primary" onclick="sendAvitoMessengerMessage()">Отправить</button></div></div>');
- const box=$('avmMessages');if(box)box.scrollTop=box.scrollHeight;
+ avmAddOwnerControl(chatId,result.chat.owner_id);const box=$('avmMessages');if(box)box.scrollTop=box.scrollHeight;
  }catch(e){alert(e.message||e)}
 }
 function avmInsertTemplate(index){
  const t=avitoMessengerTemplates[index];if(!t)return;
  const field=$('avmComposeText');if(field){field.value=t.text||'';field.focus()}
 }
+
+function avmAddOwnerControl(chatId,ownerId){
+ if(!avmLeader())return;
+ const host=$('modal'),messages=$('avmMessages');if(!host||!messages)return;
+ const wrap=document.createElement('div');wrap.className='avm-toolbar';
+ wrap.innerHTML='<label style="margin:0">Ответственный</label><select id="avmAssignOwner" onchange="assignAvitoMessengerChat(\\''+esc(chatId)+'\\',this.value)"><option value="">Не распределено</option>'+avitoMessengerProfiles.map(p=>'<option value="'+esc(p.id)+'"'+(String(p.id)===String(ownerId||'')?' selected':'')+'>'+esc(p.name)+' · '+esc(p.role)+'</option>').join('')+'</select>';
+ host.insertBefore(wrap,messages);
+}
+async function assignAvitoMessengerChat(chatId,ownerId){
+ if(!avmLeader()||!ownerId)return;
+ try{const r=await ydbCall({op:'avito_messenger_assign',chat_id:chatId,owner_id:ownerId});alert('Переписка назначена: '+r.owner_name+'.');await loadAvitoMessenger();}catch(e){alert(e.message||e)}
+}
+
 async function sendAvitoMessengerMessage(){
  const field=$('avmComposeText'),text=String(field?.value||'').trim(),chat=avitoMessengerCurrentChat;
  if(!chat||!text)return alert('Введите текст сообщения.');
