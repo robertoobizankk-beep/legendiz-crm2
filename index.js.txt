@@ -2788,7 +2788,8 @@ async function avitoMessengerListChats(sql, profile, input = {}) {
       const chatId = String(chat?.id || chat?.chat_id || "");
       if (!chatId) continue;
       const itemId = avitoMessengerItemId(chat);
-      const ownerId = itemId ? String(owners.get(itemId) || "") : "";
+      const assignmentDoc = await getDoc(sql, "avito_view_state", "messenger_assignments") || { chat_owner_map: {} };
+      const ownerId = String(assignmentDoc.chat_owner_map?.[chatId] || (itemId ? owners.get(itemId) : "") || "");
       const leader = isLeader(profile);
       if (!leader && (!ownerId || ownerId !== String(profile.id))) continue;
       const last = chat?.last_message || chat?.lastMessage || chat?.last_message_data || null;
@@ -2821,7 +2822,8 @@ async function avitoMessengerListChats(sql, profile, input = {}) {
     ok: true, chats, total: chats.length, unanswered_count: unanswered.length,
     unassigned_count: chats.filter(chat => !chat.owner_id).length,
     can_view_all: isLeader(profile),
-    templates: (await avitoMessengerSettings(sql)).templates || []
+    templates: (await avitoMessengerSettings(sql)).templates || [],
+    profiles: isLeader(profile) ? (await getCollection(sql, "profiles")).filter(p => p.is_active !== false && ["manager","sales","agent","boss","admin"].includes(p.role)).map(p => ({ id: String(p.id), name: String(p.full_name || p.email || p.id), role: String(p.role) })) : []
   };
 }
 
@@ -2832,7 +2834,8 @@ async function avitoMessengerAuthorizeChat(sql, profile, chatId) {
   const owners = await avitoMessengerOwnerMap(sql, state);
   const detail = await avitoMessengerRequest(auth, "/messenger/v2/accounts/" + encodeURIComponent(auth.userId) + "/chats/" + encodeURIComponent(chatId));
   const itemId = avitoMessengerItemId(detail);
-  const ownerId = itemId ? String(owners.get(itemId) || "") : "";
+  const assignmentDoc = await getDoc(sql, "avito_view_state", "messenger_assignments") || { chat_owner_map: {} };
+  const ownerId = String(assignmentDoc.chat_owner_map?.[chatId] || (itemId ? owners.get(itemId) : "") || "");
   if (!isLeader(profile) && (!ownerId || ownerId !== String(profile.id))) {
     throw httpError("Эта переписка не закреплена за вашим профилем CRM. Обратитесь к руководителю для проверки распределения объявления.", 403);
   }
@@ -2906,6 +2909,26 @@ async function avitoMessengerSaveTemplates(sql, profile, input) {
     details: "Обновлены общие шаблоны быстрых ответов Avito."
   });
   return { ok: true, templates };
+}
+
+
+async function avitoMessengerAssignChat(sql, profile, input) {
+  if (!isLeader(profile)) throw httpError("Назначать переписки может только БОСС и руководитель.", 403);
+  const chatId = String(input.chat_id || "");
+  const targetId = String(input.owner_id || "");
+  if (!chatId || !targetId) throw httpError("Выберите переписку и ответственного.", 400);
+  const profiles = await getCollection(sql, "profiles");
+  const target = profiles.find(p => String(p.id) === targetId && p.is_active !== false && ["manager","sales","agent","boss","admin"].includes(p.role));
+  if (!target) throw httpError("Выбранный сотрудник не найден или неактивен.", 400);
+  const state = await getDoc(sql, "avito_view_state", "messenger_assignments") || { id: "messenger_assignments", chat_owner_map: {} };
+  const chat_owner_map = { ...(state.chat_owner_map || {}), [chatId]: targetId };
+  await putDoc(sql, "avito_view_state", "messenger_assignments", { ...state, id: "messenger_assignments", chat_owner_map, updated_at: new Date().toISOString() });
+  await addRecord(sql, "audit_log", {
+    entity_type: "avito_messenger_chat", entity_id: chatId, action: "assign",
+    actor_id: profile.id, actor_role: profile.role, occurred_at: new Date().toISOString(),
+    details: "Переписка Avito вручную назначена сотруднику " + String(target.full_name || target.email || targetId) + "."
+  });
+  return { ok: true, owner_id: targetId, owner_name: String(target.full_name || target.email || targetId) };
 }
 
 async function avitoMessengerBulkSend(sql, profile, input) {
@@ -3013,6 +3036,7 @@ export async function handler(event) {
     if (input.op === "avito_messenger_send") return response(200, await avitoMessengerSendMessage(sql, profile, input), event);
     if (input.op === "avito_messenger_mark_read") return response(200, await avitoMessengerMarkRead(sql, profile, input), event);
     if (input.op === "avito_messenger_templates_save") return response(200, await avitoMessengerSaveTemplates(sql, profile, input), event);
+    if (input.op === "avito_messenger_assign") return response(200, await avitoMessengerAssignChat(sql, profile, input), event);
     if (input.op === "avito_messenger_bulk_send") return response(200, await avitoMessengerBulkSend(sql, profile, input), event);
     if (input.op === "avito_connection_check") return response(200, await avitoApiConnectionCheck(sql, profile), event);
     if (input.op === "avito_api_diagnostics") return response(200, await avitoApiDiagnostics(sql, profile), event);
