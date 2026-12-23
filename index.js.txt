@@ -2764,11 +2764,13 @@ function avitoMessengerMessagesArray(data) {
 }
 
 function avitoMessengerLatestMessage(messages) {
-  return [...(messages || [])].sort((a, b) => {
-    const ta = Number(a?.created || a?.created_at || a?.timestamp || 0);
-    const tb = Number(b?.created || b?.created_at || b?.timestamp || 0);
-    return ta - tb;
-  }).at(-1) || null;
+  return [...(messages || [])]
+    .filter(message => String(message?.type || "").toLowerCase() !== "system")
+    .sort((a, b) => {
+      const ta = Number(a?.created || a?.created_at || a?.timestamp || 0);
+      const tb = Number(b?.created || b?.created_at || b?.timestamp || 0);
+      return ta - tb;
+    }).at(-1) || null;
 }
 
 function avitoMessengerNeedsReply(message) {
